@@ -1,0 +1,6 @@
+{
+  "name": "JARVIS Studio",
+  "description": "Interactive Filipino JARVIS voice assistant console and complete Windows Python desktop project builder powered by Google Gemini.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
