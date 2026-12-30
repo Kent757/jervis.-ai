@@ -620,6 +620,15 @@ const APPROVED_COMMAND_TOOL: FunctionDeclaration = {
   },
 };
 
+const DEFAULT_LIVE_VOICE = "Charon";
+const ALLOWED_LIVE_VOICES = new Set([
+  "Charon",
+  "en-gb-concierge-1",
+  "en-gb-advisor-10",
+  "en-gb-concierge-10",
+  "fil-ph-assistant-2",
+]);
+
 function attachLiveBridge(server: http.Server): void {
   const wss = new WebSocketServer({ noServer: true });
 
@@ -640,7 +649,7 @@ function attachLiveBridge(server: http.Server): void {
     }
   };
 
-  wss.on("connection", async (clientWs) => {
+  wss.on("connection", async (clientWs, req) => {
     if (!process.env.GEMINI_API_KEY) {
       safeSend(clientWs, {
         type: "error",
@@ -648,6 +657,17 @@ function attachLiveBridge(server: http.Server): void {
       });
       clientWs.close();
       return;
+    }
+
+    let selectedVoice = DEFAULT_LIVE_VOICE;
+    try {
+      const parsedUrl = new URL(req.url || "/live", "http://localhost");
+      const requestedVoice = parsedUrl.searchParams.get("voice")?.trim() || "";
+      if (ALLOWED_LIVE_VOICES.has(requestedVoice)) {
+        selectedVoice = requestedVoice;
+      }
+    } catch {
+      selectedVoice = DEFAULT_LIVE_VOICE;
     }
 
     let closed = false;
@@ -672,7 +692,7 @@ Mga panuntunan:
           responseModalities: [Modality.AUDIO],
           speechConfig: {
             voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: "Charon" },
+              prebuiltVoiceConfig: { voiceName: selectedVoice },
             },
           },
           inputAudioTranscription: {},
@@ -775,10 +795,16 @@ Mga panuntunan:
         },
       });
 
-      sessionRef = session;
-      if (!closed) {
-        safeSend(clientWs, { type: "ready", timezone: PH_TIMEZONE });
+      if (closed) {
+        try {
+          session.close();
+        } catch {
+          // ignore close errors
+        }
+        return;
       }
+      sessionRef = session;
+      safeSend(clientWs, { type: "ready", timezone: PH_TIMEZONE, voice: selectedVoice });
     } catch (err) {
       const parsed = parseGeminiError(err);
       console.error(`Failed opening Gemini Live session [${parsed.status} ${parsed.code}]: ${parsed.message}`);

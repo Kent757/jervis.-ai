@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Download } from "lucide-react";
+import { JarvisArcIcon } from "./components/JarvisIcons";
 import { LiveConsoleView } from "./components/LiveConsoleView";
 import { PythonFilesView } from "./components/PythonFilesView";
 import { SetupGuideView } from "./components/SetupGuideView";
@@ -78,17 +79,18 @@ export default function App() {
   };
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#05080F] text-[#E6F1FF]">
+    <div className="flex min-h-screen flex-col bg-[#03070E] text-[#E6F1FF]">
       {/* Strict 3-zone Top Bar Contract */}
-      <header className="sticky top-0 z-30 border-b border-[#14233C] bg-[#05080F]/95 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-[#112036] bg-[#03070E]/95 backdrop-blur-md">
         <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-8 px-4 sm:px-6 lg:px-8">
-          {/* Zone 1: Single text element wordmark */}
+          {/* Zone 1: Single brand control with arc reticle mark */}
           <button
             type="button"
             onClick={() => setActiveTab("console")}
-            className="shrink-0 whitespace-nowrap font-display text-lg font-bold tracking-wide text-[#E6F1FF] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+            className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap font-display text-base font-semibold tracking-[0.14em] text-[#E6F1FF] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
           >
-            JARVIS Studio
+            <JarvisArcIcon className="h-5 w-5 text-cyan-400" />
+            <span>JARVIS Studio</span>
           </button>
 
           {/* Zone 2: 4 clean single-line navigation links */}
@@ -167,7 +169,7 @@ export default function App() {
         {activeTab === "checklist" && <TestChecklistView />}
       </main>
 
-      <footer className="border-t border-[#14233C] bg-[#05080F] py-5">
+      <footer className="border-t border-[#112036] bg-[#03070E] py-5">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-4 px-4 text-xs text-[#6F8BB5] sm:px-6 lg:px-8">
           <span>JARVIS Studio — Windows 10/11 Python AI Assistant Blueprint</span>
           <div className="flex items-center gap-5">

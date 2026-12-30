@@ -1,22 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
-  Brain,
   Check,
   Keyboard,
-  Mic,
-  MicOff,
-  Radio,
-  RotateCcw,
   Send,
-  ShieldAlert,
   Terminal,
-  Volume2,
-  VolumeX,
   X,
 } from "lucide-react";
-import { AudioWaveform } from "./AudioWaveform";
 import { JarvisCoreCanvas, type JarvisState } from "./JarvisCoreCanvas";
+import { AcousticRadarPanel, ManilaGlobePanel } from "./JarvisHudFlanks";
+import {
+  HudMicIcon,
+  HudMicOffIcon,
+  HudResetIcon,
+  HudShieldIcon,
+  HudSpeakerIcon,
+  HudSpeakerOffIcon,
+  HudTranscriptIcon,
+} from "./JarvisIcons";
 
 interface MessageItem {
   id: string;
@@ -110,9 +111,45 @@ function decodePcm24kToBuffer(ctx: AudioContext, base64: string): AudioBuffer {
 const INITIAL_GREETING: MessageItem = {
   id: "init-greeting",
   role: "assistant",
-  text: "Handa na po si JARVIS sa real-time Gemini 4 Live mode (Philippine Time). Pindutin ang Start Live at magsalita ka lang—sasagot ako agad.",
+  text: "Handa na po si JARVIS sa real-time Gemini 4 Live mode (Philippine Time). Pindutin ang gitnang mic icon at magsalita ka lang—sasagot ako agad.",
   timestamp: formatPhTime(),
 };
+
+function PhClockHeader() {
+  const [now, setNow] = useState(() => new Date());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const clockText = new Intl.DateTimeFormat("en-PH", {
+    timeZone: PH_TIMEZONE,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true,
+  }).format(now);
+  const dateText = new Intl.DateTimeFormat("en-PH", {
+    timeZone: PH_TIMEZONE,
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).format(now);
+
+  return (
+    <div className="flex flex-col items-center text-center">
+      <div className="flex items-center gap-2.5 font-mono text-xs tabular-nums tracking-[0.12em] text-[#C8DCFA]">
+        <span>{clockText}</span>
+        <span className="text-[#3C567A]" aria-hidden="true">·</span>
+        <span className="text-[#7896C0]">{dateText}</span>
+      </div>
+      <p className="mt-1.5 font-mono text-[10px] tracking-[0.18em] text-[#5D7AA6]">
+        PHILIPPINE TIME · GEMINI 4 LIVE
+      </p>
+    </div>
+  );
+}
 
 export function LiveConsoleView() {
   const [messages, setMessages] = useState<MessageItem[]>([INITIAL_GREETING]);
@@ -121,6 +158,7 @@ export function LiveConsoleView() {
   const [state, setState] = useState<JarvisState>("idle");
   const [micPct, setMicPct] = useState(0);
   const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const [showTranscript, setShowTranscript] = useState(false);
   const [showTextBox, setShowTextBox] = useState(false);
   const [inputText, setInputText] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
@@ -144,6 +182,12 @@ export function LiveConsoleView() {
   const connectedRef = useRef(false);
   connectedRef.current = isConnected;
 
+  const connectAttemptIdRef = useRef(0);
+  const lastChunkSigRef = useRef("");
+  const lastSpeakingEndRef = useRef(0);
+  const lastMicUpdateRef = useRef(0);
+  const lastMicPctRef = useRef(0);
+
   const activeUserMsgIdRef = useRef<string | null>(null);
   const activeAssistantMsgIdRef = useRef<string | null>(null);
   const audioLevelRef = useRef(0.08);
@@ -152,20 +196,25 @@ export function LiveConsoleView() {
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, state]);
+    if (showTranscript) {
+      scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [messages, state, showTranscript]);
 
   const stopOutputAudio = useCallback(() => {
     for (const node of activeNodesRef.current) {
       node.onended = null;
       try {
         node.stop();
+        node.disconnect();
       } catch {
         // already stopped
       }
     }
     activeNodesRef.current.clear();
     nextStartTimeRef.current = 0;
+    lastChunkSigRef.current = "";
+    lastSpeakingEndRef.current = performance.now();
     if (outputRafRef.current) {
       cancelAnimationFrame(outputRafRef.current);
       outputRafRef.current = 0;
@@ -200,9 +249,11 @@ export function LiveConsoleView() {
   }, []);
 
   const disconnectLive = useCallback(() => {
+    connectAttemptIdRef.current += 1;
     connectedRef.current = false;
     activeUserMsgIdRef.current = null;
     activeAssistantMsgIdRef.current = null;
+    lastChunkSigRef.current = "";
 
     const ws = wsRef.current;
     wsRef.current = null;
@@ -289,18 +340,25 @@ export function LiveConsoleView() {
 
   const schedulePcmChunk = useCallback(
     (base64Pcm: string) => {
-      if (!voiceEnabledRef.current) return;
+      if (!voiceEnabledRef.current || !base64Pcm) return;
+      const sig = `${base64Pcm.length}:${base64Pcm.slice(0, 48)}:${base64Pcm.slice(-24)}`;
+      if (sig === lastChunkSigRef.current) return;
+      lastChunkSigRef.current = sig;
+
       const ctx = ensureOutputContext();
       const analyser = outputAnalyserRef.current;
       if (!analyser) return;
 
       const buffer = decodePcm24kToBuffer(ctx, base64Pcm);
+      if (buffer.length === 0) return;
+
       const source = ctx.createBufferSource();
       source.buffer = buffer;
       source.connect(analyser);
 
       const now = ctx.currentTime;
-      const startAt = Math.max(now + 0.02, nextStartTimeRef.current);
+      const startAt =
+        nextStartTimeRef.current > now ? nextStartTimeRef.current : now + 0.025;
       nextStartTimeRef.current = startAt + buffer.duration;
 
       activeNodesRef.current.add(source);
@@ -309,6 +367,14 @@ export function LiveConsoleView() {
 
       source.onended = () => {
         activeNodesRef.current.delete(source);
+        try {
+          source.disconnect();
+        } catch {
+          // ignore
+        }
+        if (activeNodesRef.current.size === 0) {
+          lastSpeakingEndRef.current = performance.now();
+        }
       };
       source.start(startAt);
     },
@@ -354,28 +420,32 @@ export function LiveConsoleView() {
   const startLiveSession = useCallback(async () => {
     setNotice(null);
     disconnectLive();
+    const myAttempt = ++connectAttemptIdRef.current;
     setIsConnecting(true);
     setState("thinking");
 
     if (!navigator.mediaDevices?.getUserMedia) {
-      setIsConnecting(false);
-      setState("idle");
-      setNotice("Hindi ma-access ang mikropono sa browser na ito. Buksan sa Chrome o Edge.");
+      if (myAttempt === connectAttemptIdRef.current) {
+        setIsConnecting(false);
+        setState("idle");
+        setNotice("Hindi ma-access ang mikropono sa browser na ito. Buksan sa Chrome o Edge.");
+      }
       return;
     }
 
     try {
       ensureOutputContext();
 
-      // Capture microphone first so permission errors are caught immediately
+      // Capture microphone first with echo cancellation so speaker output won't loop back
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
+          channelCount: 1,
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true,
         },
       });
-      if (!mountedRef.current) {
+      if (!mountedRef.current || myAttempt !== connectAttemptIdRef.current) {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
@@ -386,7 +456,13 @@ export function LiveConsoleView() {
       wsRef.current = ws;
 
       ws.onmessage = (event) => {
-        if (!mountedRef.current) return;
+        if (
+          !mountedRef.current ||
+          myAttempt !== connectAttemptIdRef.current ||
+          ws !== wsRef.current
+        ) {
+          return;
+        }
         let msg: Record<string, unknown>;
         try {
           msg = JSON.parse(event.data);
@@ -420,7 +496,14 @@ export function LiveConsoleView() {
           muteGainRef.current = muteGain;
 
           processor.onaudioprocess = (ev) => {
-            if (!connectedRef.current || ws.readyState !== WebSocket.OPEN) return;
+            if (
+              !connectedRef.current ||
+              myAttempt !== connectAttemptIdRef.current ||
+              ws !== wsRef.current ||
+              ws.readyState !== WebSocket.OPEN
+            ) {
+              return;
+            }
             const channelData = ev.inputBuffer.getChannelData(0);
 
             // Calculate live RMS for visual mic meter
@@ -430,10 +513,25 @@ export function LiveConsoleView() {
             }
             const rms = Math.sqrt(sqSum / channelData.length);
             const pct = Math.min(100, Math.round(rms * 420));
-            setMicPct(pct);
+            const nowMs = performance.now();
+            if (
+              nowMs - lastMicUpdateRef.current >= 150 &&
+              Math.abs(pct - lastMicPctRef.current) >= 4
+            ) {
+              lastMicUpdateRef.current = nowMs;
+              lastMicPctRef.current = pct;
+              setMicPct(pct);
+            }
 
-            // Only override waveform with mic energy when JARVIS isn't speaking
-            if (activeNodesRef.current.size === 0) {
+            // Suppress quiet speaker-to-mic bleed while JARVIS speaks (+180ms echo tail),
+            // while still letting deliberate louder user barge-in interrupt immediately
+            const isJarvisSpeaking = activeNodesRef.current.size > 0;
+            const inEchoTail = performance.now() - lastSpeakingEndRef.current < 180;
+            if ((isJarvisSpeaking || inEchoTail) && rms < 0.075) {
+              return;
+            }
+
+            if (!isJarvisSpeaking) {
               audioLevelRef.current = Math.min(1, rms * 5.2);
             }
 
@@ -495,18 +593,19 @@ export function LiveConsoleView() {
       };
 
       ws.onerror = () => {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || myAttempt !== connectAttemptIdRef.current || ws !== wsRef.current) return;
         setNotice("Hindi makakonekta sa Gemini 4 Live WebSocket server.");
         disconnectLive();
       };
 
       ws.onclose = () => {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || myAttempt !== connectAttemptIdRef.current || ws !== wsRef.current) return;
         if (connectedRef.current) {
           disconnectLive();
         }
       };
     } catch (err) {
+      if (myAttempt !== connectAttemptIdRef.current) return;
       const name = (err as { name?: string })?.name || "";
       if (name === "NotAllowedError" || name === "PermissionDeniedError") {
         setNotice("Na-block ang mikropono. I-allow ang Microphone sa browser bar o buksan sa bagong tab.");
@@ -603,255 +702,340 @@ export function LiveConsoleView() {
   const statusText = isConnecting
     ? "Kumokonekta sa Gemini 4 Live..."
     : state === "speaking"
-      ? "Nagsasalita si JARVIS... (puwede kang sumingit anytime)"
+      ? "Nagsasalita si JARVIS — puwede kang sumingit anytime"
       : state === "thinking"
         ? "Nag-iisip si JARVIS..."
         : isConnected
-          ? "Live! Magsalita ka lang—real-time kami mag-uusap"
-          : "Handa — Pindutin ang Start Live";
+          ? "Live · Magsalita ka lang, real-time kami mag-uusap"
+          : "Standby · Pindutin ang gitnang mic icon para magsimula";
+
+  const outPct = state === "speaking" ? Math.min(100, Math.round(audioLevelRef.current * 100)) : 0;
 
   return (
-    <div className="mx-auto grid w-full max-w-[1440px] grid-cols-1 gap-6 px-4 py-6 sm:px-6 lg:grid-cols-12 lg:items-stretch lg:px-8">
-      {/* Left Anchor: Real-Time Gemini 4 Live Core */}
-      <section className="flex flex-col justify-between rounded-2xl border border-[#192948] bg-[#0A1222] p-6 lg:col-span-5">
-        <div className="flex items-center justify-between gap-4 border-b border-[#192948] pb-4">
-          <div>
-            <h1 className="text-xl font-semibold tracking-tight text-[#E6F1FF]">
-              JARVIS Voice Console
-            </h1>
-            <p className="mt-1 text-xs text-[#8AA4C8]">
-              Gemini 4 Live · Real-time streaming · Philippine Time (PHT)
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={handleReset}
-            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#192948] bg-[#111C33] px-3 py-2 text-xs font-medium text-[#CBDBF0] transition-colors hover:border-cyan-500/60 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Reset
-          </button>
-        </div>
+    <div className="hud-grid-bg relative min-h-[calc(100vh-128px)] w-full overflow-hidden">
+      <div
+        className={`mx-auto grid w-full max-w-[1440px] grid-cols-1 gap-8 px-4 py-8 sm:px-6 lg:px-8 ${
+          showTranscript ? "lg:grid-cols-12 lg:items-stretch" : ""
+        }`}
+      >
+        {/* Main JARVIS Core HUD Stage */}
+        <section
+          className={`flex flex-col items-center justify-between ${
+            showTranscript ? "lg:col-span-5" : "w-full py-2"
+          }`}
+        >
+          {/* Isolated live PH clock so ticks never re-render the core/HUD stage */}
+          <PhClockHeader />
 
-        <div className="my-4 flex flex-col items-center justify-center">
-          <button
-            type="button"
-            onClick={handleCoreTap}
-            className="relative flex items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
-            aria-label={isConnected ? "Stop live voice session" : "Start live voice session"}
+          {/* Single-mounted Core, Radar, and Globe arranged cleanly via CSS ordering */}
+          <div
+            className={`my-5 grid w-full items-center justify-items-center gap-6 ${
+              showTranscript
+                ? "grid-cols-1"
+                : "grid-cols-2 md:flex md:flex-row md:justify-between md:px-2 lg:px-6"
+            }`}
           >
-            <JarvisCoreCanvas state={state} audioLevelRef={audioLevelRef} />
-          </button>
-
-          <div className="mt-2 flex items-center gap-2 text-sm font-medium" aria-live="polite">
-            {state === "listening" && <Mic className="h-4 w-4 text-sky-400" />}
-            {state === "thinking" && <Brain className="h-4 w-4 text-amber-400" />}
-            {state === "speaking" && <Volume2 className="h-4 w-4 text-cyan-300" />}
-            {state === "idle" && <Radio className="h-4 w-4 text-cyan-400" />}
-            <span
-              className={
-                state === "thinking"
-                  ? "text-amber-300"
-                  : state === "listening"
-                    ? "text-sky-300"
-                    : "text-cyan-300"
-              }
+            {/* Center Core Ring + Flanking real audio % markers */}
+            <div
+              className={`relative flex flex-col items-center justify-center ${
+                showTranscript ? "" : "col-span-2 order-1 md:order-2"
+              }`}
             >
-              {statusText}
-            </span>
-          </div>
+              <div className="mb-1 flex flex-col items-center font-mono tabular-nums">
+                <span className="text-[10px] tracking-[0.2em] text-[#5E7BA6]">
+                  AUDIO LEVEL
+                </span>
+                <span className="mt-0.5 text-sm font-medium text-[#DCEBFF]">
+                  {isConnected ? `${Math.max(micPct, outPct).toFixed(0)}%` : "0%"}
+                </span>
+              </div>
 
-          <div className="mt-3 w-full">
-            <div className="mb-1 flex items-center justify-between font-mono text-[11px] tabular-nums text-[#7C99C4]">
-              <span>Mic stream (16 kHz PCM)</span>
-              <span>{isConnected ? `${micPct}%` : "Standby"}</span>
-            </div>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#111C33]">
-              <div
-                className="h-full bg-cyan-400 transition-all duration-75"
-                style={{ width: `${isConnected ? Math.max(2, micPct) : 0}%` }}
-              />
-            </div>
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-[#192948] bg-[#05080F] px-3 py-2">
-          <AudioWaveform state={state} audioLevelRef={audioLevelRef} binsRef={binsRef} />
-        </div>
-
-        {notice && (
-          <div className="mt-4 flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-950/30 px-3 py-2.5 text-xs text-amber-200">
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
-            <span>{notice}</span>
-          </div>
-        )}
-
-        <div className="mt-5 flex items-center gap-3">
-          <button
-            type="button"
-            onClick={handleToggleLive}
-            className={`inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-xl px-5 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
-              isConnected || isConnecting
-                ? "bg-sky-400 text-[#04101A] hover:bg-sky-300"
-                : "bg-cyan-500 text-[#04101A] hover:bg-cyan-400"
-            }`}
-          >
-            {isConnected || isConnecting ? (
-              <MicOff className="h-4 w-4" />
-            ) : (
-              <Mic className="h-4 w-4" />
-            )}
-            {isConnecting ? "Connecting..." : isConnected ? "End Live" : "Start Live"}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              if (voiceEnabled) stopOutputAudio();
-              setVoiceEnabled((prev) => !prev);
-            }}
-            className={`inline-flex min-h-[48px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-4 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
-              voiceEnabled
-                ? "border-cyan-400 bg-cyan-500/15 text-cyan-200"
-                : "border-[#192948] bg-[#111C33] text-[#8AA4C8] hover:border-cyan-500/50"
-            }`}
-          >
-            {voiceEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-            {voiceEnabled ? "Voice On" : "Muted"}
-          </button>
-        </div>
-
-        <p className="mt-3 text-center text-xs text-[#6F8BB5]">
-          Real-time bidirectional voice · Deep male Charon voice · Instant barge-in
-        </p>
-      </section>
-
-      {/* Right Panel: Live Streaming Conversation Transcript */}
-      <section className="flex min-h-[560px] flex-col rounded-2xl border border-[#192948] bg-[#0A1222] lg:col-span-7">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#192948] px-6 py-4">
-          <div>
-            <h2 className="text-base font-semibold text-[#E6F1FF]">
-              Live Transcript
-            </h2>
-            <p className="mt-0.5 font-mono text-xs tabular-nums text-[#8AA4C8]">
-              {messages.length} {messages.length === 1 ? "message" : "messages"} · Real-time audio
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowTextBox((prev) => !prev)}
-            className="inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#192948] bg-[#111C33] px-3 py-1.5 text-xs font-medium text-[#9DB7DA] transition-colors hover:border-cyan-500/50 hover:text-[#E6F1FF]"
-          >
-            <Keyboard className="h-3.5 w-3.5" />
-            {showTextBox ? "Hide Keyboard" : "Type instead"}
-          </button>
-        </div>
-
-        <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5" style={{ maxHeight: "520px" }}>
-          {messages.map((msg) => {
-            const isUser = msg.role === "user";
-            const commandCall = formatCommandSummary(msg.commandType, msg.commandTarget);
-            return (
-              <div
-                key={msg.id}
-                className={`flex ${isUser ? "justify-end" : "justify-start"}`}
-              >
-                <div
-                  className={`max-w-[88%] rounded-xl px-4 py-3 ${
-                    isUser
-                      ? "bg-[#112647] text-[#F1F7FF]"
-                      : "border border-[#192948] bg-[#070C16] text-[#E6F1FF]"
-                  }`}
-                >
-                  <div className="mb-1.5 flex items-center gap-2 font-mono text-[11px] tabular-nums text-[#7C99C4]">
-                    <span className={isUser ? "text-sky-300" : "text-cyan-400"}>
-                      {isUser ? "Ikaw" : "JARVIS"}
+              <div className="relative flex items-center justify-center">
+                {!showTranscript && (
+                  <div className="pointer-events-none mr-1.5 hidden flex-col items-end font-mono text-[10px] tabular-nums text-[#6380AB] lg:flex">
+                    <span>MIC</span>
+                    <span className={isConnected ? "text-cyan-300" : "text-[#4D668C]"}>
+                      {isConnected ? `${micPct}%` : "0%"}
                     </span>
-                    <span aria-hidden="true">·</span>
-                    <span>{msg.timestamp}</span>
                   </div>
-                  <p className="text-sm leading-relaxed">{msg.text}</p>
+                )}
 
-                  {commandCall && (
-                    <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-[#192948] bg-[#0A1222] px-3 py-2 font-mono text-xs text-cyan-300">
-                      <Terminal className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
-                      <span className="break-all">{commandCall}</span>
-                      <span className="ml-auto font-sans text-[11px] text-[#7C99C4]">
-                        {msg.confirmationRequired
-                          ? msg.confirmationStatus === "confirmed"
-                            ? "Confirmed (demo)"
-                            : msg.confirmationStatus === "cancelled"
-                              ? "Cancelled"
-                              : "Awaiting confirmation"
-                          : "Windows preview"}
-                      </span>
-                    </div>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  onClick={handleCoreTap}
+                  className="group relative flex items-center justify-center rounded-full transition-transform duration-200 hover:scale-[1.015] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                  aria-label={isConnected ? "Stop live voice session" : "Start live voice session"}
+                >
+                  <JarvisCoreCanvas
+                    state={state}
+                    audioLevelRef={audioLevelRef}
+                    binsRef={binsRef}
+                    isConnected={isConnected}
+                  />
+                </button>
+
+                {!showTranscript && (
+                  <div className="pointer-events-none ml-1.5 hidden flex-col items-start font-mono text-[10px] tabular-nums text-[#6380AB] lg:flex">
+                    <span>OUT</span>
+                    <span className={state === "speaking" ? "text-cyan-300" : "text-[#4D668C]"}>
+                      {outPct}%
+                    </span>
+                  </div>
+                )}
               </div>
-            );
-          })}
-          <div ref={scrollEndRef} />
-        </div>
 
-        {pendingConfirm && (
-          <div className="mx-6 mb-4 rounded-xl border border-amber-500/45 bg-[#191309] p-4">
-            <div className="flex items-start gap-3">
-              <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
-              <div className="flex-1">
-                <p className="text-sm font-semibold text-amber-200">
-                  Kailangan ng kumpirmasyon para sa sensitibong aksyon
-                </p>
-                <p className="mt-1 text-xs leading-relaxed text-amber-100/85">
-                  {pendingConfirm.prompt}
-                </p>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleConfirmDecision(true)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-[#0B0904] transition-colors hover:bg-amber-400"
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                    Kumpirmahin
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleConfirmDecision(false)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C364A] bg-[#111C33] px-3.5 py-1.5 text-xs font-medium text-[#CBDBF0] transition-colors hover:bg-[#192948]"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                    Kanselahin
-                  </button>
+              <p
+                className={`mt-1 text-center text-xs font-medium ${
+                  state === "thinking"
+                    ? "text-amber-300"
+                    : state === "listening"
+                      ? "text-sky-300"
+                      : state === "speaking"
+                        ? "text-cyan-300"
+                        : "text-[#86A2C9]"
+                }`}
+                aria-live="polite"
+              >
+                {statusText}
+              </p>
+            </div>
+
+            {!showTranscript && (
+              <div className="order-2 flex w-full justify-center md:order-1 md:w-[175px] md:shrink-0 md:justify-start lg:w-[200px]">
+                <AcousticRadarPanel
+                  state={state}
+                  audioLevelRef={audioLevelRef}
+                  binsRef={binsRef}
+                  micPct={micPct}
+                  isConnected={isConnected}
+                />
+              </div>
+            )}
+
+            {!showTranscript && (
+              <div className="order-3 flex w-full justify-center md:w-[175px] md:shrink-0 md:justify-end lg:w-[200px]">
+                <ManilaGlobePanel state={state} />
+              </div>
+            )}
+          </div>
+
+          {/* Alerts & sensitive confirmation card stay visible even when transcript is hidden */}
+          {notice && (
+            <div className="mb-4 flex w-full max-w-[460px] items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-950/35 px-3.5 py-2.5 text-xs text-amber-200">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+              <span>{notice}</span>
+            </div>
+          )}
+
+          {pendingConfirm && (
+            <div className="mb-4 w-full max-w-[480px] rounded-xl border border-amber-500/45 bg-[#191309]/95 p-4">
+              <div className="flex items-start gap-3">
+                <HudShieldIcon className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+                <div className="flex-1">
+                  <p className="text-sm font-semibold text-amber-200">
+                    Kailangan ng kumpirmasyon para sa sensitibong aksyon
+                  </p>
+                  <p className="mt-1 text-xs leading-relaxed text-amber-100/85">
+                    {pendingConfirm.prompt}
+                  </p>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleConfirmDecision(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-[#0B0904] transition-colors hover:bg-amber-400"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      Kumpirmahin
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleConfirmDecision(false)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C364A] bg-[#111C33] px-3.5 py-1.5 text-xs font-medium text-[#CBDBF0] transition-colors hover:bg-[#192948]"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      Kanselahin
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {showTextBox && (
-          <form
-            onSubmit={sendTypedMessage}
-            className="flex items-center gap-2.5 border-t border-[#192948] px-6 py-4"
-          >
-            <input
-              type="text"
-              value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              placeholder="Mag-type ng mensahe habang naka-Live..."
-              className="min-h-[42px] flex-1 rounded-lg border border-[#192948] bg-[#05080F] px-4 text-sm text-[#E6F1FF] placeholder-[#6580A8] focus:border-cyan-500 focus:outline-none focus:ring-2 focus:ring-cyan-500/30"
-            />
-            <button
-              type="submit"
-              disabled={!inputText.trim() || !isConnected}
-              className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-sky-500 px-4 text-sm font-semibold text-[#04101A] transition-colors hover:bg-sky-400 disabled:opacity-50"
-            >
-              <Send className="h-4 w-4" />
-              Send
-            </button>
-          </form>
+          {/* Sleek Floating Icon Control Dock (matches the 3 minimalist rounded-square buttons in the screenshot) */}
+          <div className="flex flex-col items-center gap-3">
+            <div className="flex items-center gap-2.5 rounded-2xl border border-[#152842] bg-[#070E1A]/90 p-2 backdrop-blur-md">
+              <button
+                type="button"
+                onClick={() => {
+                  if (voiceEnabled) stopOutputAudio();
+                  setVoiceEnabled((prev) => !prev);
+                }}
+                aria-label={voiceEnabled ? "Mute JARVIS voice" : "Unmute JARVIS voice"}
+                title={voiceEnabled ? "Mute voice" : "Unmute voice"}
+                className={`flex h-12 w-12 items-center justify-center rounded-xl border transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+                  voiceEnabled
+                    ? "border-[#1C3354] bg-[#0B1628] text-[#B8D2F2] hover:border-cyan-500/60 hover:text-cyan-200"
+                    : "border-amber-500/40 bg-amber-950/30 text-amber-300 hover:border-amber-400"
+                }`}
+              >
+                {voiceEnabled ? (
+                  <HudSpeakerIcon className="h-5 w-5" />
+                ) : (
+                  <HudSpeakerOffIcon className="h-5 w-5" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleLive}
+                aria-label={isConnected || isConnecting ? "End live voice session" : "Start live voice session"}
+                title={isConnecting ? "Connecting..." : isConnected ? "End Live" : "Start Live"}
+                className={`flex h-14 w-14 items-center justify-center rounded-xl border transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 ${
+                  isConnected
+                    ? "border-cyan-300 bg-cyan-400 text-[#030B14] shadow-[0_0_24px_rgba(34,211,238,0.45)] hover:bg-cyan-300"
+                    : isConnecting
+                      ? "border-amber-400/70 bg-amber-500/20 text-amber-200"
+                      : "border-cyan-500/60 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25 hover:text-cyan-100"
+                }`}
+              >
+                {isConnected || isConnecting ? (
+                  <HudMicOffIcon className="h-6 w-6" />
+                ) : (
+                  <HudMicIcon className="h-6 w-6" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowTranscript((prev) => !prev)}
+                aria-expanded={showTranscript}
+                aria-label={showTranscript ? "Hide live transcript" : "Show live transcript"}
+                title={showTranscript ? "Hide Transcript" : "Show Transcript"}
+                className={`flex h-12 w-12 items-center justify-center rounded-xl border transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+                  showTranscript
+                    ? "border-cyan-400/70 bg-cyan-500/20 text-cyan-200"
+                    : "border-[#1C3354] bg-[#0B1628] text-[#B8D2F2] hover:border-cyan-500/60 hover:text-cyan-200"
+                }`}
+              >
+                <HudTranscriptIcon className="h-5 w-5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleReset}
+                aria-label="Reset voice session"
+                title="Reset session"
+                className="flex h-12 w-12 items-center justify-center rounded-xl border border-[#1C3354] bg-[#0B1628] text-[#B8D2F2] transition-all duration-150 hover:border-cyan-500/60 hover:text-cyan-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+              >
+                <HudResetIcon className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-4 font-mono text-[10px] tracking-[0.12em] text-[#5E7BA6]">
+              <span>{voiceEnabled ? "AUDIO ON" : "MUTED"}</span>
+              <span aria-hidden="true">·</span>
+              <span>{isConnecting ? "CONNECTING" : isConnected ? "END LIVE" : "START LIVE"}</span>
+              <span aria-hidden="true">·</span>
+              <span>{showTranscript ? "HIDE LOG" : "TRANSCRIPT"}</span>
+            </div>
+          </div>
+        </section>
+
+        {/* Right Panel: Optional Live Streaming Conversation Transcript */}
+        {showTranscript && (
+          <section className="flex min-h-[540px] flex-col rounded-2xl border border-[#14253E] bg-[#060D19]/92 backdrop-blur-md lg:col-span-7">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#14253E] px-6 py-4">
+              <div>
+                <h2 className="text-base font-semibold text-[#E6F1FF]">
+                  Live Transcript
+                </h2>
+                <p className="mt-0.5 font-mono text-xs tabular-nums text-[#7896C0]">
+                  {messages.length} {messages.length === 1 ? "message" : "messages"} · Real-time audio
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowTextBox((prev) => !prev)}
+                className="inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#1C3354] bg-[#0B1628] px-3 py-1.5 text-xs font-medium text-[#9DB7DA] transition-colors hover:border-cyan-500/50 hover:text-[#E6F1FF]"
+              >
+                <Keyboard className="h-3.5 w-3.5" />
+                {showTextBox ? "Hide Keyboard" : "Type instead"}
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5" style={{ maxHeight: "520px" }}>
+              {messages.map((msg) => {
+                const isUser = msg.role === "user";
+                const commandCall = formatCommandSummary(msg.commandType, msg.commandTarget);
+                return (
+                  <div
+                    key={msg.id}
+                    className={`flex ${isUser ? "justify-end" : "justify-start"}`}
+                  >
+                    <div
+                      className={`max-w-[88%] rounded-xl px-4 py-3 ${
+                        isUser
+                          ? "bg-[#112647] text-[#F1F7FF]"
+                          : "border border-[#152842] bg-[#040913] text-[#E6F1FF]"
+                      }`}
+                    >
+                      <div className="mb-1.5 flex items-center gap-2 font-mono text-[11px] tabular-nums text-[#7C99C4]">
+                        <span className={isUser ? "text-sky-300" : "text-cyan-400"}>
+                          {isUser ? "Ikaw" : "JARVIS"}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>{msg.timestamp}</span>
+                      </div>
+                      <p className="text-sm leading-relaxed">{msg.text}</p>
+
+                      {commandCall && (
+                        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-[#192948] bg-[#0A1222] px-3 py-2 font-mono text-xs text-cyan-300">
+                          <Terminal className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                          <span className="break-all">{commandCall}</span>
+                          <span className="ml-auto font-sans text-[11px] text-[#7C99C4]">
+                            {msg.confirmationRequired
+                              ? msg.confirmationStatus === "confirmed"
+                                ? "Confirmed (demo)"
+                                : msg.confirmationStatus === "cancelled"
+                                  ? "Cancelled"
+                                  : "Awaiting confirmation"
+                              : "Windows preview"}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+              <div ref={scrollEndRef} />
+            </div>
+
+            {showTextBox && (
+              <form
+                onSubmit={sendTypedMessage}
+                className="flex items-center gap-2.5 border-t border-[#14253E] px-6 py-4"
+              >
+                <input
+                  type="text"
+                  value={inputText}
+                  onChange={(e) => setInputText(e.target.value)}
+                  placeholder="Mag-type ng mensahe habang naka-Live..."
+                  className="min-h-[42px] flex-1 rounded-lg border border-[#192948] bg-[#03070E] px-4 text-sm text-[#E6F1FF] placeholder-[#6580A8] focus:border-cyan-500 focus:outline-none focus:ring-2 focus:ring-cyan-500/30"
+                />
+                <button
+                  type="submit"
+                  disabled={!inputText.trim() || !isConnected}
+                  className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-sky-500 px-4 text-sm font-semibold text-[#04101A] transition-colors hover:bg-sky-400 disabled:opacity-50"
+                >
+                  <Send className="h-4 w-4" />
+                  Send
+                </button>
+              </form>
+            )}
+          </section>
         )}
-      </section>
+      </div>
     </div>
   );
 }
