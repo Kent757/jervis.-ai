@@ -198,6 +198,7 @@ Mga panuntunan:
 4. Suriin kung ang sinabi ng user ay isang ligtas na utos sa Windows computer:
    - "none": Normal na usapan o tanong lamang.
    - "open_app": Magbukas ng app (command_target: "chrome" | "notepad" | "calculator" | "vscode" | "explorer" | "taskmgr" | "settings").
+   - "play_music": Magpatugtog ng kanta o playlist sa YouTube (command_target: pangalan ng kanta o artist).
    - "search_web": Maghanap sa internet (command_target: search query).
    - "open_website": Magbukas ng website (command_target: buong https URL o pangalan tulad ng youtube).
    - "get_datetime": Suriin ang kasalukuyang petsa o oras.
@@ -220,6 +221,7 @@ RESPONSE_JSON_SCHEMA = {
             "enum": [
                 "none",
                 "open_app",
+                "play_music",
                 "search_web",
                 "open_website",
                 "get_datetime",
@@ -900,6 +902,8 @@ class CommandExecutor:
 
         if command_type == "open_app":
             return self.open_app(target)
+        if command_type == "play_music":
+            return self.play_music(target)
         if command_type == "search_web":
             return self.search_web(target)
         if command_type == "open_website":
@@ -954,6 +958,12 @@ class CommandExecutor:
             success=False,
             message=f"Hindi ko mahanap ang naka-install na {key} sa iyong computer.",
         )
+
+    def play_music(self, query: str) -> CommandResult:
+        cleaned = query.strip() or "OPM chill playlist"
+        url = f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(cleaned)}"
+        webbrowser.open(url, new=2)
+        return CommandResult(True, f"Binubuksan ko na sa YouTube ang '{cleaned}'.")
 
     def search_web(self, query: str) -> CommandResult:
         cleaned = query.strip()

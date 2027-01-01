@@ -2,13 +2,19 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
+  ExternalLink,
+  Globe,
   Keyboard,
+  Loader2,
+  MapPin,
+  Music,
+  Search,
   Send,
   Terminal,
   X,
 } from "lucide-react";
 import { JarvisCoreCanvas, type JarvisState } from "./JarvisCoreCanvas";
-import { AcousticRadarPanel, ManilaGlobePanel } from "./JarvisHudFlanks";
+import { AcousticRadarPanel, ManilaGlobePanel, type GlobeCoords } from "./JarvisHudFlanks";
 import {
   HudMicIcon,
   HudMicOffIcon,
@@ -45,10 +51,63 @@ function formatPhTime(): string {
   }).format(new Date());
 }
 
+interface ActionLink {
+  label: string;
+  url: string;
+}
+
+interface SearchSource {
+  title: string;
+  url: string;
+}
+
+interface ActiveAction {
+  id: string;
+  commandType: string;
+  target: string;
+  status?: "searching" | "done" | "error";
+  summary?: string;
+  sources?: SearchSource[];
+  links: ActionLink[];
+}
+
+function detectDeviceInfo(): string {
+  if (typeof navigator === "undefined") return "Unknown Device";
+  const ua = navigator.userAgent || "";
+
+  let platformLabel = "Device";
+  if (/iPhone/i.test(ua)) platformLabel = "iPhone";
+  else if (/iPad/i.test(ua)) platformLabel = "iPad";
+  else if (/Android/i.test(ua)) platformLabel = /Mobile/i.test(ua) ? "Android Phone" : "Android Tablet";
+  else if (/Windows/i.test(ua)) platformLabel = "Windows PC";
+  else if (/Macintosh|Mac OS X/i.test(ua)) platformLabel = "Mac";
+  else if (/CrOS/i.test(ua)) platformLabel = "Chromebook";
+  else if (/Linux/i.test(ua)) platformLabel = "Linux PC";
+
+  let browserLabel = "";
+  if (/Edg\//i.test(ua)) browserLabel = "Edge";
+  else if (/OPR\//i.test(ua) || /Opera/i.test(ua)) browserLabel = "Opera";
+  else if (/Chrome\//i.test(ua) && !/Edg\//i.test(ua)) browserLabel = "Chrome";
+  else if (/Firefox\//i.test(ua)) browserLabel = "Firefox";
+  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browserLabel = "Safari";
+
+  return browserLabel ? `${platformLabel} · ${browserLabel}` : platformLabel;
+}
+
+function isSafeHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
 function formatCommandSummary(type?: string, target?: string): string | null {
   if (!type || type === "none") return null;
   const labels: Record<string, string> = {
     open_app: `commands.open_app("${target || ""}")`,
+    play_music: `commands.play_music("${target || ""}")`,
     search_web: `commands.search_web("${target || ""}")`,
     open_website: `commands.open_website("${target || ""}")`,
     get_datetime: "commands.get_datetime()",
@@ -115,7 +174,7 @@ const INITIAL_GREETING: MessageItem = {
   timestamp: formatPhTime(),
 };
 
-function PhClockHeader() {
+function PhClockHeader({ deviceLabel }: { deviceLabel: string }) {
   const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {
@@ -144,8 +203,8 @@ function PhClockHeader() {
         <span className="text-[#3C567A]" aria-hidden="true">·</span>
         <span className="text-[#7896C0]">{dateText}</span>
       </div>
-      <p className="mt-1.5 font-mono text-[10px] tracking-[0.18em] text-[#5D7AA6]">
-        PHILIPPINE TIME · GEMINI 4 LIVE
+      <p className="mt-1.5 font-mono text-[10px] tracking-[0.16em] text-[#5D7AA6]">
+        PHILIPPINE TIME · {deviceLabel.toUpperCase()}
       </p>
     </div>
   );
@@ -163,6 +222,13 @@ export function LiveConsoleView() {
   const [inputText, setInputText] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
+  const [activeAction, setActiveAction] = useState<ActiveAction | null>(null);
+  const [deviceLabel] = useState<string>(() => detectDeviceInfo());
+  const [userCoords, setUserCoords] = useState<GlobeCoords | null>(null);
+  const [locating, setLocating] = useState(false);
+
+  const userCoordsRef = useRef<GlobeCoords | null>(null);
+  userCoordsRef.current = userCoords;
 
   const wsRef = useRef<WebSocket | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
@@ -452,7 +518,12 @@ export function LiveConsoleView() {
       micStreamRef.current = stream;
 
       const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const ws = new WebSocket(`${protocol}//${window.location.host}/live`);
+      const params = new URLSearchParams({ device: deviceLabel });
+      if (userCoordsRef.current) {
+        params.set("lat", userCoordsRef.current.lat.toFixed(5));
+        params.set("lon", userCoordsRef.current.lon.toFixed(5));
+      }
+      const ws = new WebSocket(`${protocol}//${window.location.host}/live?${params.toString()}`);
       wsRef.current = ws;
 
       ws.onmessage = (event) => {
@@ -565,24 +636,89 @@ export function LiveConsoleView() {
           const prompt = String(
             msg.prompt || `Sigurado ka bang gusto mong isagawa ang '${target || commandType}'?`
           );
-          const cmdId = `cmd-${Date.now()}`;
-          setMessages((prev) => [
-            ...prev,
-            {
-              id: cmdId,
-              role: "assistant",
-              text: requiresConfirmation
-                ? `Sensitibong utos: ${target || commandType}. Mangyaring kumpirmahin muna.`
-                : `Aprubadong Windows command ready: ${commandType} (${target || "system"}).`,
-              timestamp: formatPhTime(),
-              commandType,
-              commandTarget: target,
-              confirmationRequired: requiresConfirmation,
-              confirmationStatus: requiresConfirmation ? "pending" : undefined,
-            },
-          ]);
+          const cmdStatus =
+            msg.status === "searching" || msg.status === "done" || msg.status === "error"
+              ? msg.status
+              : undefined;
+          const summary = typeof msg.summary === "string" ? msg.summary : undefined;
+          const links: ActionLink[] = Array.isArray(msg.links)
+            ? msg.links.filter(
+                (item): item is ActionLink =>
+                  typeof item === "object" &&
+                  item !== null &&
+                  typeof (item as ActionLink).label === "string" &&
+                  typeof (item as ActionLink).url === "string" &&
+                  isSafeHttpUrl((item as ActionLink).url)
+              )
+            : [];
+          const sources: SearchSource[] = Array.isArray(msg.sources)
+            ? msg.sources.filter(
+                (item): item is SearchSource =>
+                  typeof item === "object" &&
+                  item !== null &&
+                  typeof (item as SearchSource).title === "string" &&
+                  typeof (item as SearchSource).url === "string" &&
+                  isSafeHttpUrl((item as SearchSource).url)
+              )
+            : [];
+
           if (requiresConfirmation) {
+            const cmdId = `cmd-${Date.now()}`;
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: cmdId,
+                role: "assistant",
+                text: `Sensitibong utos: ${target || commandType}. Mangyaring kumpirmahin muna.`,
+                timestamp: formatPhTime(),
+                commandType,
+                commandTarget: target,
+                confirmationRequired: true,
+                confirmationStatus: "pending",
+              },
+            ]);
             setPendingConfirm({ messageId: cmdId, action: target || commandType, prompt });
+          } else {
+            if (
+              commandType === "play_music" ||
+              commandType === "search_web" ||
+              commandType === "open_website" ||
+              commandType === "open_app"
+            ) {
+              setActiveAction({
+                id: `act-${Date.now()}`,
+                commandType,
+                target,
+                status: cmdStatus,
+                summary,
+                sources,
+                links,
+              });
+            }
+
+            // Avoid duplicating a transcript bubble for the "searching" placeholder
+            if (cmdStatus !== "searching") {
+              const cmdId = `cmd-${Date.now()}`;
+              const bubbleText =
+                commandType === "play_music"
+                  ? `Handa na ang music links para sa "${target}". Pindutin ang YouTube o Spotify button sa screen.`
+                  : commandType === "search_web" && summary
+                    ? `Live web search (${target}): ${summary}`
+                    : commandType === "open_app"
+                      ? `Hindi kayang direktang magbukas ng "${target}" mula sa browser. Gamitin ang downloadable JARVIS_AI Python app sa Windows.`
+                      : `Action ready: ${commandType} (${target || "system"}).`;
+              setMessages((prev) => [
+                ...prev,
+                {
+                  id: cmdId,
+                  role: "assistant",
+                  text: bubbleText,
+                  timestamp: formatPhTime(),
+                  commandType,
+                  commandTarget: target,
+                },
+              ]);
+            }
           }
         } else if (type === "error") {
           setNotice(String(msg.message || "Nagkaproblema ang Gemini 4 Live session."));
@@ -618,6 +754,7 @@ export function LiveConsoleView() {
     }
   }, [
     appendOrUpdateTranscript,
+    deviceLabel,
     disconnectLive,
     ensureOutputContext,
     schedulePcmChunk,
@@ -685,9 +822,50 @@ export function LiveConsoleView() {
     ]);
   };
 
+  const handleRequestLocation = () => {
+    setNotice(null);
+    if (!navigator.geolocation) {
+      setNotice("Hindi suportado ang geolocation sa browser na ito. Manila (PH) ang default.");
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const nextCoords: GlobeCoords = {
+          lat: pos.coords.latitude,
+          lon: pos.coords.longitude,
+        };
+        setLocating(false);
+        setUserCoords(nextCoords);
+        userCoordsRef.current = nextCoords;
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          wsRef.current.send(
+            JSON.stringify({
+              context: {
+                device: deviceLabel,
+                lat: nextCoords.lat,
+                lon: nextCoords.lon,
+              },
+            })
+          );
+        }
+      },
+      (err) => {
+        setLocating(false);
+        if (err.code === err.PERMISSION_DENIED) {
+          setNotice("Na-block ang location permission. I-allow sa browser bar para mai-pin ang lokasyon mo.");
+        } else {
+          setNotice("Hindi makuha ang lokasyon ngayon. Manila (PH) pa rin ang default ng globo.");
+        }
+      },
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
+    );
+  };
+
   const handleReset = () => {
     disconnectLive();
     setPendingConfirm(null);
+    setActiveAction(null);
     setNotice(null);
     setMessages([
       {
@@ -725,7 +903,7 @@ export function LiveConsoleView() {
           }`}
         >
           {/* Isolated live PH clock so ticks never re-render the core/HUD stage */}
-          <PhClockHeader />
+          <PhClockHeader deviceLabel={deviceLabel} />
 
           {/* Single-mounted Core, Radar, and Globe arranged cleanly via CSS ordering */}
           <div
@@ -814,7 +992,11 @@ export function LiveConsoleView() {
 
             {!showTranscript && (
               <div className="order-3 flex w-full justify-center md:w-[175px] md:shrink-0 md:justify-end lg:w-[200px]">
-                <ManilaGlobePanel state={state} />
+                <ManilaGlobePanel
+                  state={state}
+                  coords={userCoords}
+                  label={userCoords ? "GPS LOCK" : "PH · PHT"}
+                />
               </div>
             )}
           </div>
@@ -861,7 +1043,111 @@ export function LiveConsoleView() {
             </div>
           )}
 
-          {/* Sleek Floating Icon Control Dock (matches the 3 minimalist rounded-square buttons in the screenshot) */}
+          {/* Always-visible Action / Media Card (play_music, live search_web, open_website, open_app) */}
+          {activeAction && (
+            <div className="mb-4 w-full max-w-[520px] rounded-2xl border border-[#1B3354] bg-[#07101F]/95 p-4 backdrop-blur-md">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex min-w-0 items-start gap-2.5">
+                  {activeAction.commandType === "play_music" ? (
+                    <Music className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" />
+                  ) : activeAction.commandType === "search_web" ? (
+                    activeAction.status === "searching" ? (
+                      <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-cyan-400" />
+                    ) : (
+                      <Search className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" />
+                    )
+                  ) : activeAction.commandType === "open_website" ? (
+                    <Globe className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" />
+                  ) : (
+                    <Terminal className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                  )}
+                  <div className="min-w-0">
+                    <p className="font-mono text-[10px] tracking-[0.14em] text-[#6B87B0]">
+                      {activeAction.commandType === "play_music"
+                        ? "MUSIC LAUNCHER"
+                        : activeAction.commandType === "search_web"
+                          ? activeAction.status === "searching"
+                            ? "SEARCHING WEB..."
+                            : "LIVE WEB SEARCH"
+                          : activeAction.commandType === "open_website"
+                            ? "WEBSITE LAUNCHER"
+                            : "DESKTOP ACTION (WINDOWS APP)"}
+                    </p>
+                    <p className="mt-0.5 truncate text-sm font-medium text-[#E6F1FF]">
+                      {activeAction.target || activeAction.commandType}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveAction(null)}
+                  aria-label="Dismiss action card"
+                  className="rounded-lg p-1 text-[#6B87B0] transition-colors hover:bg-[#11223B] hover:text-[#E6F1FF]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {activeAction.commandType === "play_music" && (
+                <p className="mt-2 text-xs leading-relaxed text-[#9DB7DA]">
+                  Bina-block ng browser ang automatic popup at background autoplay, kaya i-click na lang sa ibaba para tumugtog agad:
+                </p>
+              )}
+
+              {activeAction.commandType === "open_app" && (
+                <p className="mt-2 text-xs leading-relaxed text-[#9DB7DA]">
+                  Hindi kayang direktang buksan o galawin ng web page ang Windows apps o cellphone dahil sa security sandbox. Gamitin ang downloadable <span className="font-mono text-cyan-300">JARVIS_AI</span> Python app sa <span className="text-[#E6F1FF]">Python Files</span> tab para sa totoong PC control.
+                </p>
+              )}
+
+              {activeAction.summary && (
+                <p className="mt-2 text-xs leading-relaxed text-[#CBE0FA]">
+                  {activeAction.summary}
+                </p>
+              )}
+
+              {activeAction.links.length > 0 && (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {activeAction.links.map((link) => (
+                    <a
+                      key={link.url}
+                      href={link.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-cyan-500/45 bg-cyan-500/12 px-3 py-1.5 text-xs font-medium text-cyan-200 transition-colors hover:border-cyan-400 hover:bg-cyan-500/20 hover:text-white"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      {link.label}
+                    </a>
+                  ))}
+                </div>
+              )}
+
+              {activeAction.sources && activeAction.sources.length > 0 && (
+                <div className="mt-3 border-t border-[#14253E] pt-2.5">
+                  <p className="mb-1.5 font-mono text-[10px] tracking-[0.12em] text-[#6B87B0]">
+                    SOURCES
+                  </p>
+                  <div className="flex flex-col gap-1">
+                    {activeAction.sources.map((src) => (
+                      <a
+                        key={src.url}
+                        href={src.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 truncate text-xs text-[#8AB4E8] transition-colors hover:text-cyan-300"
+                      >
+                        <ExternalLink className="h-3 w-3 shrink-0" />
+                        <span className="truncate">{src.title}</span>
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Sleek Floating Icon Control Dock */}
           <div className="flex flex-col items-center gap-3">
             <div className="flex items-center gap-2.5 rounded-2xl border border-[#152842] bg-[#070E1A]/90 p-2 backdrop-blur-md">
               <button
@@ -922,6 +1208,25 @@ export function LiveConsoleView() {
 
               <button
                 type="button"
+                onClick={handleRequestLocation}
+                disabled={locating}
+                aria-label={userCoords ? "Refresh device GPS location" : "Enable device GPS location"}
+                title={userCoords ? "Location locked (click to refresh)" : "Enable Location"}
+                className={`flex h-12 w-12 items-center justify-center rounded-xl border transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 disabled:opacity-60 ${
+                  userCoords
+                    ? "border-cyan-400/70 bg-cyan-500/20 text-cyan-200"
+                    : "border-[#1C3354] bg-[#0B1628] text-[#B8D2F2] hover:border-cyan-500/60 hover:text-cyan-200"
+                }`}
+              >
+                {locating ? (
+                  <Loader2 className="h-5 w-5 animate-spin" />
+                ) : (
+                  <MapPin className="h-5 w-5" />
+                )}
+              </button>
+
+              <button
+                type="button"
                 onClick={handleReset}
                 aria-label="Reset voice session"
                 title="Reset session"
@@ -931,12 +1236,14 @@ export function LiveConsoleView() {
               </button>
             </div>
 
-            <div className="flex items-center gap-4 font-mono text-[10px] tracking-[0.12em] text-[#5E7BA6]">
+            <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 font-mono text-[10px] tracking-[0.12em] text-[#5E7BA6]">
               <span>{voiceEnabled ? "AUDIO ON" : "MUTED"}</span>
               <span aria-hidden="true">·</span>
               <span>{isConnecting ? "CONNECTING" : isConnected ? "END LIVE" : "START LIVE"}</span>
               <span aria-hidden="true">·</span>
               <span>{showTranscript ? "HIDE LOG" : "TRANSCRIPT"}</span>
+              <span aria-hidden="true">·</span>
+              <span>{userCoords ? "GPS ON" : "LOCATION"}</span>
             </div>
           </div>
         </section>

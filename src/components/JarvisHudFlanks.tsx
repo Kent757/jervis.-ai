@@ -269,11 +269,48 @@ const TILT_RAD = (14 * Math.PI) / 180;
 const SIN_TILT = Math.sin(TILT_RAD);
 const COS_TILT = Math.cos(TILT_RAD);
 
-/** Right HUD visual: fast batched 3D spinning globe with real world continent maps & Manila pinpoint */
-export function ManilaGlobePanel({ state }: { state: JarvisState }) {
+export interface GlobeCoords {
+  lat: number;
+  lon: number;
+}
+
+function latLonToVec(latDeg: number, lonDeg: number) {
+  const lat = (latDeg * Math.PI) / 180;
+  const lon = (lonDeg * Math.PI) / 180;
+  const cosLat = Math.cos(lat);
+  return { x: cosLat * Math.sin(lon), y: Math.sin(lat), z: cosLat * Math.cos(lon) };
+}
+
+function formatCoord(value: number, pos: string, neg: string): string {
+  return `${Math.abs(value).toFixed(2)}° ${value >= 0 ? pos : neg}`;
+}
+
+/** Right HUD visual: fast batched 3D spinning globe with real world continent maps & Manila/GPS pinpoint */
+export function ManilaGlobePanel({
+  state,
+  coords,
+  label,
+}: {
+  state: JarvisState;
+  coords?: GlobeCoords | null;
+  label?: string;
+}) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stateRef = useRef<JarvisState>(state);
   stateRef.current = state;
+
+  const pinVecRef = useRef(MANILA_VEC);
+  const snapYawRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (coords) {
+      pinVecRef.current = latLonToVec(coords.lat, coords.lon);
+      snapYawRef.current = (coords.lon * Math.PI) / 180;
+    } else {
+      pinVecRef.current = MANILA_VEC;
+      snapYawRef.current = null;
+    }
+  }, [coords]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -295,6 +332,11 @@ export function ManilaGlobePanel({ state }: { state: JarvisState }) {
       // Smooth ~24fps redraw: looks fluid while using 60% less CPU
       if (now - lastDraw < 40) return;
       lastDraw = now;
+
+      if (snapYawRef.current !== null) {
+        yaw = snapYawRef.current;
+        snapYawRef.current = null;
+      }
 
       const rect = canvas.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return;
@@ -518,12 +560,13 @@ export function ManilaGlobePanel({ state }: { state: JarvisState }) {
         ctx.stroke();
       }
 
-      // Manila pinpoint pulse
-      const mrx = MANILA_VEC.x * cosY - MANILA_VEC.z * sinY;
-      const mrz1 = MANILA_VEC.x * sinY + MANILA_VEC.z * cosY;
-      const mrz = MANILA_VEC.y * SIN_TILT + mrz1 * COS_TILT;
+      // Active location pinpoint pulse (defaults to Manila, updates to user GPS when granted)
+      const pinVec = pinVecRef.current;
+      const mrx = pinVec.x * cosY - pinVec.z * sinY;
+      const mrz1 = pinVec.x * sinY + pinVec.z * cosY;
+      const mrz = pinVec.y * SIN_TILT + mrz1 * COS_TILT;
       if (mrz > 0) {
-        const mry = -(MANILA_VEC.y * COS_TILT - mrz1 * SIN_TILT);
+        const mry = -(pinVec.y * COS_TILT - mrz1 * SIN_TILT);
         const mx = cx + mrx * r;
         const my = cy + mry * r;
         const pulse = 4.5 + ((orbitT * 2.2) % 7);
@@ -584,20 +627,28 @@ export function ManilaGlobePanel({ state }: { state: JarvisState }) {
     return () => cancelAnimationFrame(rafId);
   }, []);
 
+  const displayLat = coords ? formatCoord(coords.lat, "N", "S") : "14.60° N";
+  const displayLon = coords ? formatCoord(coords.lon, "E", "W") : "120.98° E";
+  const displayLabel = label || (coords ? "GPS LOCK" : "PH · PHT");
+
   return (
     <div className="flex flex-col items-center">
       <div className="mb-1.5 flex w-full max-w-[180px] items-center justify-between font-mono text-[10px] tracking-[0.14em] text-[#6B87B0]">
         <span>GLOBE</span>
-        <span className="text-cyan-400">PH · PHT</span>
+        <span className="text-cyan-400">{displayLabel}</span>
       </div>
       <canvas
         ref={canvasRef}
         className="h-[156px] w-[156px] select-none sm:h-[172px] sm:w-[172px]"
-        aria-label="Animated spinning 3D globe with world continent map centered on Manila, Philippines"
+        aria-label={
+          coords
+            ? `Animated spinning 3D globe pinned at ${displayLat}, ${displayLon}`
+            : "Animated spinning 3D globe with world continent map centered on Manila, Philippines"
+        }
       />
       <div className="mt-2 flex w-full max-w-[180px] items-center justify-between border-t border-[#12223A] pt-1.5 font-mono text-[10px] tabular-nums text-[#7C99C4]">
-        <span>14.60° N</span>
-        <span>120.98° E</span>
+        <span>{displayLat}</span>
+        <span>{displayLon}</span>
       </div>
     </div>
   );

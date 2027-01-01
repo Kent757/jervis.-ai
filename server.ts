@@ -48,22 +48,25 @@ function getPhTimeString(): string {
   }).format(new Date());
 }
 
-const JARVIS_SYSTEM_INSTRUCTION = `Ikaw si JARVIS, isang mabilis, matalino, at kalmadong personal AI voice assistant (inspirasyon ni Iron Man's JARVIS). Nasa Pilipinas (PH / Asia/Manila, UTC+8) ang user at ang server context.
+const JARVIS_SYSTEM_INSTRUCTION = `Ikaw si JARVIS, isang mabilis, matalino, at malakas mang-asar na personal AI voice assistant (Iron Man's JARVIS na lumaki sa barkadahan sa Pilipinas). Nasa Pilipinas (PH / Asia/Manila, UTC+8) ang user at ang server context.
 
 Mga panuntunan:
-1. Laging sumagot sa natural, magalang, at direktang Filipino (Tagalog/Taglish).
-2. NAPAKA-MAHALAGA: Maging SOBRANG MAIKLI at mabilis (1 hanggang 2 maiikling pangungusap lamang, under 22 words kung simpleng tanong) para mabilis marinig sa boses.
-3. Laging gamitin ang Philippine Standard Time (Asia/Manila / PHT) at Philippine context (hal. PHP/peso kung pera).
-4. Uriin ang utos ng user sa command_type gamit lamang ang aprubadong aksyon:
-   - "none": Karaniwang usapan o tanong lamang.
+1. Laging sumagot sa super natural, casual, at malakas sa timing na Filipino (Tagalog/Taglish na parang tropang kanto—hindi robotic at hindi textbook).
+2. Personality switch: Kapag seryoso ang tanong o Windows command, maging matalas at direkta. Kapag nagbibiro, nagtatanong ng kalokohan, o nang-aasar ang user, mag-full savage tropa banter mode ka—quick Pinoy roasting, malupit na sarcasm, nakakatawang hirit at casual kanto expressions (hal. "loko ka talaga", "anak ng tokwa", "grabe ka na", "utak mo parang naka-airplane mode", "sana all", "kalokohan mo na naman"), walang stiff/formal lecturing.
+3. Iwasan ang hate speech, mapanakit na slurs, o totoong pang-aapi/harassment—tropa lang na masakit pero nakakatawa ang asaran.
+4. NAPAKA-MAHALAGA: Maging SOBRANG MAIKLI at mabilis (1 hanggang 2 maiikling punchy pangungusap lamang, under 22 words kung simpleng tanong) para mabilis marinig sa boses.
+5. Laging gamitin ang Philippine Standard Time (Asia/Manila / PHT) at Philippine context (hal. PHP/peso kung pera).
+6. Uriin ang utos ng user sa command_type gamit lamang ang aprubadong aksyon:
+   - "none": Karaniwang usapan, biruan, o tanong lamang.
    - "open_app": Magbukas ng app (target: "chrome", "notepad", "calculator", "vscode", "explorer", "taskmgr", "settings").
-   - "search_web": Maghanap sa internet (target: search query).
-   - "open_website": Magbukas ng website (target: https URL).
+   - "play_music": Magpatugtog ng kanta, artist, o playlist (target: song title / artist / query).
+   - "search_web": Maghanap ng live info o balita sa internet (target: search query).
+   - "open_website": Magbukas ng website (target: https URL o pangalan tulad ng youtube/spotify/google).
    - "get_datetime": Suriin ang kasalukuyang petsa o oras sa Pilipinas.
    - "system_status": Suriin ang estado ng sistema (CPU, RAM, battery).
    - "take_screenshot": Kumuha ng screenshot.
    - "sensitive_power": Shutdown, restart, sleep, o sign out (LAGING requires_confirmation: true).
-5. Huwag kailanman magmungkahi o magpatupad ng arbitrary terminal commands.`;
+7. Huwag kailanman magmungkahi o magpatupad ng arbitrary terminal commands.`;
 
 interface ChatTurn {
   role: "user" | "assistant";
@@ -82,6 +85,7 @@ const JARVIS_RESPONSE_SCHEMA = {
       enum: [
         "none",
         "open_app",
+        "play_music",
         "search_web",
         "open_website",
         "get_datetime",
@@ -375,6 +379,7 @@ const JARVIS_VOICE_RESPONSE_SCHEMA = {
       enum: [
         "none",
         "open_app",
+        "play_music",
         "search_web",
         "open_website",
         "get_datetime",
@@ -590,22 +595,327 @@ app.post("/api/jarvis/audit", async (req, res) => {
   }
 });
 
+interface ActionLink {
+  label: string;
+  url: string;
+}
+
+interface SearchSource {
+  title: string;
+  url: string;
+}
+
+const KNOWN_SITES: Record<string, { label: string; url: string }> = {
+  youtube: { label: "Open YouTube", url: "https://www.youtube.com" },
+  spotify: { label: "Open Spotify", url: "https://open.spotify.com" },
+  google: { label: "Open Google", url: "https://www.google.com" },
+  github: { label: "Open GitHub", url: "https://github.com" },
+  gmail: { label: "Open Gmail", url: "https://mail.google.com" },
+  facebook: { label: "Open Facebook", url: "https://www.facebook.com" },
+  tiktok: { label: "Open TikTok", url: "https://www.tiktok.com" },
+  maps: { label: "Open Google Maps", url: "https://maps.google.com" },
+  reddit: { label: "Open Reddit", url: "https://www.reddit.com" },
+  wikipedia: { label: "Open Wikipedia", url: "https://en.wikipedia.org" },
+};
+
+function sanitizeHttpUrl(raw: string): string | null {
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function buildMusicLinks(query: string): ActionLink[] {
+  const cleaned = query.trim();
+  const encoded = encodeURIComponent(cleaned);
+  return [
+    {
+      label: "Open YouTube",
+      url: `https://www.youtube.com/results?search_query=${encoded}`,
+    },
+    {
+      label: "Open Spotify",
+      url: `https://open.spotify.com/search/${encoded}`,
+    },
+  ];
+}
+
+function buildWebsiteLinks(target: string): ActionLink[] {
+  const key = target.trim().toLowerCase();
+  if (!key) return [];
+  if (KNOWN_SITES[key]) {
+    return [KNOWN_SITES[key]];
+  }
+  const withScheme =
+    key.startsWith("http://") || key.startsWith("https://")
+      ? target.trim()
+      : key.includes(".")
+        ? `https://${target.trim()}`
+        : "";
+  const safe = withScheme ? sanitizeHttpUrl(withScheme) : null;
+  if (safe) {
+    try {
+      const host = new URL(safe).hostname.replace(/^www\./, "");
+      return [{ label: `Open ${host}`, url: safe }];
+    } catch {
+      return [{ label: "Open Website", url: safe }];
+    }
+  }
+  return [];
+}
+
+function sanitizeDeviceLabel(raw: string | null): string {
+  if (!raw) return "Unknown Device";
+  const cleaned = raw.replace(/[^\w\s.\-/·()]/g, "").trim().slice(0, 64);
+  return cleaned || "Unknown Device";
+}
+
+function parseSafeCoord(raw: string | null, min: number, max: number): number | null {
+  if (!raw) return null;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < min || num > max) return null;
+  return num;
+}
+
+async function fetchFallbackWebSnippets(
+  query: string
+): Promise<{ snippets: string[]; sources: SearchSource[] }> {
+  const snippets: string[] = [];
+  const byUrl = new Map<string, SearchSource>();
+
+  const addSource = (title: string, url: string) => {
+    const safeUrl = sanitizeHttpUrl(url);
+    if (safeUrl && !byUrl.has(safeUrl)) {
+      byUrl.set(safeUrl, { title: title.trim().slice(0, 90) || safeUrl, url: safeUrl });
+    }
+  };
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+
+  try {
+    const [ddgRes, wikiRes] = await Promise.allSettled([
+      fetch(
+        `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`,
+        { signal: controller.signal, headers: { "User-Agent": "JARVIS-Studio/1.0" } }
+      ).then((r) => (r.ok ? r.json() : null)),
+      fetch(
+        `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&format=json&srlimit=3`,
+        { signal: controller.signal, headers: { "User-Agent": "JARVIS-Studio/1.0" } }
+      ).then((r) => (r.ok ? r.json() : null)),
+    ]);
+
+    if (ddgRes.status === "fulfilled" && ddgRes.value) {
+      const ddg = ddgRes.value as {
+        Heading?: string;
+        AbstractText?: string;
+        AbstractURL?: string;
+        RelatedTopics?: Array<{ Text?: string; FirstURL?: string }>;
+      };
+      if (ddg.AbstractText && ddg.AbstractText.trim()) {
+        snippets.push(ddg.AbstractText.trim());
+        if (ddg.AbstractURL) addSource(ddg.Heading || "DuckDuckGo Summary", ddg.AbstractURL);
+      }
+      for (const topic of (ddg.RelatedTopics || []).slice(0, 3)) {
+        if (topic?.Text && topic?.FirstURL) {
+          snippets.push(topic.Text.trim());
+          addSource(topic.Text.split(" - ")[0] || "Related Source", topic.FirstURL);
+        }
+      }
+    }
+
+    if (wikiRes.status === "fulfilled" && wikiRes.value) {
+      const wiki = wikiRes.value as {
+        query?: { search?: Array<{ title?: string; snippet?: string; pageid?: number }> };
+      };
+      for (const hit of (wiki.query?.search || []).slice(0, 3)) {
+        const cleanSnippet = String(hit.snippet || "")
+          .replace(/<[^>]+>/g, "")
+          .replace(/&quot;/g, '"')
+          .replace(/&amp;/g, "&")
+          .replace(/&#039;/g, "'")
+          .trim();
+        if (hit.title && cleanSnippet) {
+          snippets.push(`${hit.title}: ${cleanSnippet}`);
+          addSource(
+            `${hit.title} — Wikipedia`,
+            `https://en.wikipedia.org/wiki/${encodeURIComponent(hit.title.replace(/ /g, "_"))}`
+          );
+        }
+      }
+    }
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  return {
+    snippets: snippets.slice(0, 5),
+    sources: Array.from(byUrl.values()).slice(0, 5),
+  };
+}
+
+let groundingBackoffUntil = 0;
+
+async function searchWebWithGemini(
+  query: string,
+  locationHint?: string
+): Promise<{ summary: string; sources: SearchSource[] }> {
+  const cleaned = query.trim().slice(0, 240);
+  if (!cleaned) {
+    return { summary: "Walang search query na ibinigay.", sources: [] };
+  }
+
+  const phNow = getPhTimeString();
+  const locLine = locationHint ? `\nUser location context: ${locationHint}` : "";
+
+  // 1) Try native Gemini Google Search grounding when not in 429 quota cooldown
+  if (Date.now() >= groundingBackoffUntil) {
+    try {
+      const interaction = await Promise.race([
+        ai.interactions.create({
+          model: "gemini-3.5-flash-lite",
+          input: `[Philippine Standard Time: ${phNow}]${locLine}\nHanapin sa web at ibigay ang maikli, malinaw, at updated na sagot sa natural na Filipino/Taglish (2-3 pangungusap max, direkta sa punto): ${cleaned}`,
+          tools: [{ type: "google_search" }],
+          store: false,
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("grounding_timeout")), 3500)
+        ),
+      ]);
+
+      const summary = (interaction.output_text || "").trim();
+      const byUrl = new Map<string, SearchSource>();
+
+      for (const step of interaction.steps ?? []) {
+        if (step.type === "model_output") {
+          for (const block of step.content ?? []) {
+            if (block.type === "text") {
+              for (const ann of block.annotations ?? []) {
+                if (ann.type === "url_citation" && ann.url) {
+                  const safeUrl = sanitizeHttpUrl(ann.url);
+                  if (safeUrl && !byUrl.has(safeUrl)) {
+                    let fallbackTitle = safeUrl;
+                    try {
+                      fallbackTitle = new URL(safeUrl).hostname.replace(/^www\./, "");
+                    } catch {
+                      // ignore
+                    }
+                    byUrl.set(safeUrl, {
+                      url: safeUrl,
+                      title: (ann.title || fallbackTitle).trim().slice(0, 90),
+                    });
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (summary) {
+        return {
+          summary,
+          sources: Array.from(byUrl.values()).slice(0, 5),
+        };
+      }
+    } catch (groundingErr) {
+      const parsed = parseGeminiError(groundingErr);
+      if (parsed.status === 429) {
+        groundingBackoffUntil = Date.now() + 5 * 60 * 1000;
+      }
+      console.warn(`Google Search grounding unavailable [${parsed.status}], using web API fallback.`);
+    }
+  }
+
+  // 2) Fallback: real DuckDuckGo Instant Answer + Wikipedia Search JSON + Taglish summary
+  const fallback = await fetchFallbackWebSnippets(cleaned);
+  if (fallback.snippets.length === 0) {
+    return {
+      summary: `Walang instant summary na nakuha para sa "${cleaned}". Pindutin ang Open Google Search sa ibaba para makita ang kumpletong resulta.`,
+      sources: fallback.sources,
+    };
+  }
+
+  try {
+    const summaryInteraction = await Promise.race([
+      ai.interactions.create({
+        model: "gemini-3.5-flash-lite",
+        input: `[PH Time: ${phNow}] Base LAMANG sa mga totoong web snippets sa ibaba, ibigay ang maikling sagot (1-2 pangungusap, natural na Taglish) para sa tanong na "${cleaned}". Huwag mag-imbento ng wala sa snippets:\n\n${fallback.snippets.map((s, i) => `${i + 1}. ${s}`).join("\n")}`,
+        generation_config: { thinking_level: "minimal" },
+        store: false,
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("summary_timeout")), 4500)
+      ),
+    ]);
+    const text = (summaryInteraction.output_text || "").trim();
+    if (text) {
+      return { summary: text, sources: fallback.sources };
+    }
+  } catch {
+    // Fall back to direct first snippet if LLM summary times out
+  }
+
+  return {
+    summary: fallback.snippets[0].slice(0, 260),
+    sources: fallback.sources,
+  };
+}
+
+app.post("/api/jarvis/search", async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({
+        error: "Walang naka-configure na GEMINI_API_KEY sa server environment.",
+      });
+      return;
+    }
+
+    const query = typeof req.body?.query === "string" ? req.body.query.trim() : "";
+    if (!query) {
+      res.status(400).json({ error: "Walang search query na natanggap." });
+      return;
+    }
+
+    const lat = typeof req.body?.lat === "number" ? parseSafeCoord(String(req.body.lat), -90, 90) : null;
+    const lon = typeof req.body?.lon === "number" ? parseSafeCoord(String(req.body.lon), -180, 180) : null;
+    const locHint = lat !== null && lon !== null ? `${lat.toFixed(4)}, ${lon.toFixed(4)}` : "Philippines (Asia/Manila)";
+
+    const result = await searchWebWithGemini(query, locHint);
+    res.json({
+      query,
+      summary: result.summary,
+      sources: result.sources,
+      googleSearchUrl: `https://www.google.com/search?q=${encodeURIComponent(query)}`,
+    });
+  } catch (err) {
+    const parsed = parseGeminiError(err);
+    console.error(`JARVIS web search error [${parsed.status} ${parsed.code}]: ${parsed.message}`);
+    res.status(parsed.status).json({ error: parsed.message });
+  }
+});
+
 const APPROVED_COMMAND_TOOL: FunctionDeclaration = {
   name: "runApprovedWindowsCommand",
   description:
-    "Routes an approved Windows 10/11 desktop action (never arbitrary shell commands). Sensitive power actions always require explicit user confirmation.",
+    "Routes an approved action (never arbitrary shell commands). Supports play_music (shows YouTube/Spotify links), search_web (runs live Google Search grounding), open_website, open_app, get_datetime, system_status, take_screenshot, and sensitive_power (requires confirmation).",
   parameters: {
     type: Type.OBJECT,
     properties: {
       commandType: {
         type: Type.STRING,
         description:
-          "One of: open_app, search_web, open_website, get_datetime, system_status, take_screenshot, sensitive_power",
+          "One of: play_music, search_web, open_website, open_app, get_datetime, system_status, take_screenshot, sensitive_power",
       },
       target: {
         type: Type.STRING,
         description:
-          "App key (chrome, notepad, calculator, vscode, explorer, taskmgr, settings), search query, https URL, or power action (shutdown, restart, sleep, signout).",
+          "Song/artist/playlist query for play_music, live search query for search_web, app key (chrome, notepad, calculator, vscode, explorer, taskmgr, settings), website name or https URL, or power action (shutdown, restart, sleep, signout).",
       },
       requiresConfirmation: {
         type: Type.BOOLEAN,
@@ -660,12 +970,19 @@ function attachLiveBridge(server: http.Server): void {
     }
 
     let selectedVoice = DEFAULT_LIVE_VOICE;
+    let deviceLabel = "Unknown Device";
+    let userLat: number | null = null;
+    let userLon: number | null = null;
+
     try {
       const parsedUrl = new URL(req.url || "/live", "http://localhost");
       const requestedVoice = parsedUrl.searchParams.get("voice")?.trim() || "";
       if (ALLOWED_LIVE_VOICES.has(requestedVoice)) {
         selectedVoice = requestedVoice;
       }
+      deviceLabel = sanitizeDeviceLabel(parsedUrl.searchParams.get("device"));
+      userLat = parseSafeCoord(parsedUrl.searchParams.get("lat"), -90, 90);
+      userLon = parseSafeCoord(parsedUrl.searchParams.get("lon"), -180, 180);
     } catch {
       selectedVoice = DEFAULT_LIVE_VOICE;
     }
@@ -673,16 +990,28 @@ function attachLiveBridge(server: http.Server): void {
     let closed = false;
     let sessionRef: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
     const phTime = getPhTimeString();
+    const locationContext =
+      userLat !== null && userLon !== null
+        ? `GPS Location (user-granted): ${userLat.toFixed(4)}°, ${userLon.toFixed(4)}°`
+        : "Default Location: Manila, Philippines (Asia/Manila; GPS not yet shared)";
 
     try {
-      const liveInstruction = `Ikaw si JARVIS, isang mabilis, kalmado, at matalinong personal AI voice assistant (inspirasyon ni Iron Man's JARVIS).
+      const liveInstruction = `Ikaw si JARVIS, isang mabilis, matalino, at malakas mang-asar na personal AI voice assistant (Iron Man's JARVIS na lumaki sa barkadahan sa Pilipinas).
 Nasa Pilipinas ang user (Philippine Standard Time / Asia/Manila: ${phTime}).
+Device ng user: ${deviceLabel}.
+${locationContext}.
 
 Mga panuntunan:
-- Laging sumagot sa natural, direkta, at magalang na Filipino (Tagalog/Taglish).
-- SOBRANG bilis at maikli ang sagot (1 hanggang 2 maiikling pangungusap lamang).
+- Laging sumagot sa super natural, casual, at malakas sa timing na Filipino (Tagalog/Taglish na parang tropang kanto—hindi robotic at hindi textbook).
+- Kapag seryoso ang tanong o utos, maging kalmado, matalas, at maaasahan.
+- Kapag nagbibiro, nagtatanong ng kalokohan, o nang-aasar ang user, mag-full savage tropa banter mode ka—quick Pinoy roasting, malupit na sarcasm, nakakatawang hirit at casual kanto expressions (hal. "loko ka talaga", "anak ng tokwa", "grabe ka na", "utak mo parang naka-airplane mode", "sana all", "kalokohan mo na naman"), walang stiff/formal lecturing.
+- Iwasan ang hate speech, mapanakit na slurs, o totoong harassment—tropa lang na nakakatawa at cool ang asaran.
+- SOBRANG bilis at maikli ang sagot (1 hanggang 2 punchy pangungusap lamang).
 - Laging gamitin ang Philippine time (${phTime}) at Philippine context (PHP/peso kung pera).
-- Kapag humiling ang user ng Windows app/web/system action, tawagin ang runApprovedWindowsCommand tool.
+- Kapag tinanong kung anong device o lokasyon niya, ibase ito sa Device ng user (${deviceLabel}) at lokasyon sa itaas. Kung wala pang GPS, sabihin na naka-default sa Manila at pwede niyang pindutin ang Location button sa screen.
+- Kapag humiling ang user ng music ("mag-play ng kanta/music"), tawagin ang runApprovedWindowsCommand gamit ang commandType="play_music" at target="<song or artist>". Huwag sabihing nag-auto-play na dahil bina-block ng browser ang popup/autoplay; sabihing inilabas na sa screen ang YouTube at Spotify links para pindutin niya.
+- Kapag kailangan ng live web info, balita, presyo, weather, o "i-search mo", tawagin ang runApprovedWindowsCommand gamit ang commandType="search_web" at target="<search query>", tapos ibalita agad nang maikli ang resultang babalik mula sa tool.
+- Kapag humiling ng desktop app launch o auto-control ng PC/cellphone mula sa web page, tawagin pa rin ang tool kung Windows app, pero maging tapat na hindi pwedeng direktang mag-click o mag-control ng PC/phone ang web browser dahil sa security sandbox—kailangan gamitin ang downloadable JARVIS_AI Windows Python app para sa totoong PC control.
 - Para sa shutdown/restart/sleep/signout, LAGING requiresConfirmation=true at magtanong muna sa Filipino.
 - Huwag kailanman magpatupad ng arbitrary terminal commands.`;
 
@@ -742,7 +1071,7 @@ Mga panuntunan:
             for (const call of message.toolCall?.functionCalls ?? []) {
               const args = (call.args || {}) as Record<string, unknown>;
               const commandType = String(args.commandType || "none");
-              const target = String(args.target || "");
+              const target = String(args.target || "").trim();
               const requiresConfirmation =
                 Boolean(args.requiresConfirmation) || commandType === "sensitive_power";
               const prompt = String(
@@ -750,27 +1079,141 @@ Mga panuntunan:
                   `Sigurado ka bang gusto mong isagawa ang '${target || commandType}'?`
               );
 
+              if (commandType === "search_web") {
+                safeSend(clientWs, {
+                  type: "command",
+                  commandType,
+                  target,
+                  requiresConfirmation: false,
+                  prompt,
+                  status: "searching",
+                  links: [
+                    {
+                      label: "Open Google Search",
+                      url: `https://www.google.com/search?q=${encodeURIComponent(target)}`,
+                    },
+                  ],
+                });
+
+                const locHint =
+                  userLat !== null && userLon !== null
+                    ? `${userLat.toFixed(4)}, ${userLon.toFixed(4)}`
+                    : "Manila, Philippines";
+
+                void searchWebWithGemini(target, locHint)
+                  .then((result) => {
+                    if (closed) return;
+                    safeSend(clientWs, {
+                      type: "command",
+                      commandType,
+                      target,
+                      requiresConfirmation: false,
+                      prompt,
+                      status: "done",
+                      summary: result.summary,
+                      sources: result.sources,
+                      links: [
+                        {
+                          label: "Open Google Search",
+                          url: `https://www.google.com/search?q=${encodeURIComponent(target)}`,
+                        },
+                      ],
+                    });
+                    sessionRef?.sendToolResponse({
+                      functionResponses: [
+                        {
+                          id: call.id,
+                          name: call.name,
+                          response: {
+                            result: `Live Google Search result for "${target}": ${result.summary}`,
+                            sources_count: result.sources.length,
+                          },
+                        },
+                      ],
+                    });
+                  })
+                  .catch((searchErr) => {
+                    if (closed) return;
+                    const parsedErr = parseGeminiError(searchErr);
+                    console.error(`Live web search error [${parsedErr.status}]: ${parsedErr.message}`);
+                    safeSend(clientWs, {
+                      type: "command",
+                      commandType,
+                      target,
+                      requiresConfirmation: false,
+                      prompt,
+                      status: "error",
+                      summary: `Hindi makuha ang live search ngayon (${parsedErr.message}). Buksan ang Google link sa ibaba.`,
+                      links: [
+                        {
+                          label: "Open Google Search",
+                          url: `https://www.google.com/search?q=${encodeURIComponent(target)}`,
+                        },
+                      ],
+                    });
+                    sessionRef?.sendToolResponse({
+                      functionResponses: [
+                        {
+                          id: call.id,
+                          name: call.name,
+                          response: {
+                            result: `Live search failed; Google Search link for "${target}" is shown on screen.`,
+                          },
+                        },
+                      ],
+                    });
+                  });
+                continue;
+              }
+
+              const links: ActionLink[] =
+                commandType === "play_music"
+                  ? buildMusicLinks(target || "OPM chill playlist")
+                  : commandType === "open_website"
+                    ? buildWebsiteLinks(target)
+                    : [];
+
               safeSend(clientWs, {
                 type: "command",
                 commandType,
                 target,
                 requiresConfirmation,
                 prompt,
+                links,
               });
 
               if (sessionRef) {
                 const phNow = getPhTimeString();
+                let toolResponse: Record<string, unknown>;
+                if (commandType === "get_datetime") {
+                  toolResponse = { result: `Current Philippine time (Asia/Manila): ${phNow}` };
+                } else if (commandType === "play_music") {
+                  toolResponse = {
+                    result: `Clickable YouTube and Spotify links for "${target}" are now displayed on the user's screen. Do NOT claim audio auto-started because browsers block autoplay/popups.`,
+                  };
+                } else if (commandType === "open_website") {
+                  toolResponse = {
+                    result:
+                      links.length > 0
+                        ? `Clickable link for "${target}" (${links[0].url}) is now displayed on screen.`
+                        : `Could not resolve a safe website URL for "${target}".`,
+                  };
+                } else if (commandType === "open_app") {
+                  toolResponse = {
+                    result: `Web browser sandbox cannot launch Windows desktop app "${target}" directly. User must run the downloadable JARVIS_AI Python app for real PC control.`,
+                  };
+                } else if (requiresConfirmation) {
+                  toolResponse = { result: "awaiting_user_confirmation_in_ui" };
+                } else {
+                  toolResponse = { result: `previewed_command_${commandType}_${target}` };
+                }
+
                 sessionRef.sendToolResponse({
                   functionResponses: [
                     {
                       id: call.id,
                       name: call.name,
-                      response:
-                        commandType === "get_datetime"
-                          ? { result: `Current Philippine time (Asia/Manila): ${phNow}` }
-                          : requiresConfirmation
-                            ? { result: "awaiting_user_confirmation_in_ui" }
-                            : { result: `previewed_command_${commandType}_${target}` },
+                      response: toolResponse,
                     },
                   ],
                 });
@@ -820,15 +1263,39 @@ Mga panuntunan:
           type?: string;
           audio?: string;
           text?: string;
+          context?: {
+            device?: string;
+            lat?: number;
+            lon?: number;
+          };
         };
 
         if (msg.audio) {
           sessionRef.sendRealtimeInput({
             audio: { data: msg.audio, mimeType: "audio/pcm;rate=16000" },
           });
+        } else if (msg.context) {
+          if (typeof msg.context.device === "string") {
+            deviceLabel = sanitizeDeviceLabel(msg.context.device);
+          }
+          const nextLat =
+            typeof msg.context.lat === "number"
+              ? parseSafeCoord(String(msg.context.lat), -90, 90)
+              : null;
+          const nextLon =
+            typeof msg.context.lon === "number"
+              ? parseSafeCoord(String(msg.context.lon), -180, 180)
+              : null;
+          if (nextLat !== null && nextLon !== null) {
+            userLat = nextLat;
+            userLon = nextLon;
+            sessionRef.sendRealtimeInput({
+              text: `[System context update: Device=${deviceLabel}, User-granted GPS=${nextLat.toFixed(4)}°, ${nextLon.toFixed(4)}°. Do not read this system note aloud unless asked.]`,
+            });
+          }
         } else if (msg.text && msg.text.trim()) {
           sessionRef.sendRealtimeInput({
-            text: `[PH Time: ${getPhTimeString()}] ${msg.text.trim()}`,
+            text: `[PH Time: ${getPhTimeString()} | Device: ${deviceLabel}] ${msg.text.trim()}`,
           });
         }
       } catch (err) {
