@@ -260,6 +260,45 @@ export function LiveConsoleView() {
   const binsRef = useRef<number[]>([]);
   const mountedRef = useRef(true);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const wakeLockRef = useRef<WakeLockSentinel | null>(null);
+  const [screenAwake, setScreenAwake] = useState(false);
+
+  const releaseWakeLock = useCallback(async () => {
+    const sentinel = wakeLockRef.current;
+    wakeLockRef.current = null;
+    if (sentinel) {
+      try {
+        await sentinel.release();
+      } catch {
+        // already released
+      }
+    }
+    if (mountedRef.current) setScreenAwake(false);
+  }, []);
+
+  const acquireWakeLock = useCallback(async () => {
+    if (typeof navigator === "undefined" || !("wakeLock" in navigator)) return;
+    if (document.visibilityState !== "visible") return;
+    if (wakeLockRef.current && !wakeLockRef.current.released) return;
+    try {
+      const sentinel = await navigator.wakeLock.request("screen");
+      if (!connectedRef.current || !mountedRef.current) {
+        await sentinel.release().catch(() => {});
+        return;
+      }
+      wakeLockRef.current = sentinel;
+      setScreenAwake(true);
+      sentinel.addEventListener("release", () => {
+        if (wakeLockRef.current === sentinel) {
+          wakeLockRef.current = null;
+          if (mountedRef.current) setScreenAwake(false);
+        }
+      });
+    } catch {
+      // Browser/battery saver may decline wake lock silently
+      if (mountedRef.current) setScreenAwake(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (showTranscript) {
@@ -336,13 +375,18 @@ export function LiveConsoleView() {
 
     stopMicCapture();
     stopOutputAudio();
+    void releaseWakeLock();
+
+    if (typeof navigator !== "undefined" && "mediaSession" in navigator) {
+      navigator.mediaSession.playbackState = "none";
+    }
 
     if (mountedRef.current) {
       setIsConnected(false);
       setIsConnecting(false);
       setState("idle");
     }
-  }, [stopMicCapture, stopOutputAudio]);
+  }, [releaseWakeLock, stopMicCapture, stopOutputAudio]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -355,6 +399,60 @@ export function LiveConsoleView() {
       outputCtxRef.current = null;
     };
   }, [disconnectLive]);
+
+  // Keep screen awake + resume AudioContext cleanly when returning to the tab during a Live session
+  useEffect(() => {
+    if (!isConnected) {
+      void releaseWakeLock();
+      return;
+    }
+
+    void acquireWakeLock();
+
+    if (typeof navigator !== "undefined" && "mediaSession" in navigator) {
+      try {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: "JARVIS Live Voice",
+          artist: deviceLabel,
+          album: "JARVIS Studio",
+        });
+        navigator.mediaSession.playbackState = "playing";
+        navigator.mediaSession.setActionHandler("stop", () => {
+          disconnectLive();
+        });
+        navigator.mediaSession.setActionHandler("pause", () => {
+          disconnectLive();
+        });
+      } catch {
+        // Unsupported Media Session action/metadata on older browsers
+      }
+    }
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible" && connectedRef.current) {
+        void acquireWakeLock();
+        if (inputCtxRef.current?.state === "suspended") {
+          inputCtxRef.current.resume().catch(() => {});
+        }
+        if (outputCtxRef.current?.state === "suspended") {
+          outputCtxRef.current.resume().catch(() => {});
+        }
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      if (typeof navigator !== "undefined" && "mediaSession" in navigator) {
+        try {
+          navigator.mediaSession.setActionHandler("stop", null);
+          navigator.mediaSession.setActionHandler("pause", null);
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [acquireWakeLock, deviceLabel, disconnectLive, isConnected, releaseWakeLock]);
 
   const ensureOutputContext = useCallback(() => {
     if (!outputCtxRef.current || outputCtxRef.current.state === "closed") {
@@ -1244,6 +1342,12 @@ export function LiveConsoleView() {
               <span>{showTranscript ? "HIDE LOG" : "TRANSCRIPT"}</span>
               <span aria-hidden="true">·</span>
               <span>{userCoords ? "GPS ON" : "LOCATION"}</span>
+              {screenAwake && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-cyan-400">SCREEN AWAKE</span>
+                </>
+              )}
             </div>
           </div>
         </section>

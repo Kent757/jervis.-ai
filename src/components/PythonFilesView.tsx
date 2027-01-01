@@ -9,6 +9,7 @@ import {
   Plus,
   RotateCcw,
   ShieldCheck,
+  Smartphone,
   Terminal,
   Upload,
   X,
@@ -23,6 +24,11 @@ import {
   type ProjectFile,
   type StaticFinding,
 } from "../data/jarvisProject";
+import {
+  ANDROID_PROJECT_FILES,
+  downloadAndroidSingleFile,
+  downloadAndroidZip,
+} from "../data/androidProjectFiles";
 
 interface PythonFilesViewProps {
   files: ProjectFile[];
@@ -94,7 +100,11 @@ export function PythonFilesView({
   onResetFile,
   onResetAllFiles,
 }: PythonFilesViewProps) {
+  const [targetMode, setTargetMode] = useState<"python" | "android">("python");
   const [selectedPath, setSelectedPath] = useState(files[1]?.path || files[0]?.path || "");
+  const [selectedAndroidPath, setSelectedAndroidPath] = useState(
+    ANDROID_PROJECT_FILES[1]?.path || ANDROID_PROJECT_FILES[0]?.path || ""
+  );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [downloadingZip, setDownloadingZip] = useState(false);
 
@@ -132,7 +142,11 @@ export function PythonFilesView({
   const handleDownloadZip = async () => {
     setDownloadingZip(true);
     try {
-      await downloadJarvisZip(files);
+      if (targetMode === "android") {
+        await downloadAndroidZip();
+      } else {
+        await downloadJarvisZip(files);
+      }
     } finally {
       setDownloadingZip(false);
     }
@@ -229,47 +243,84 @@ export function PythonFilesView({
     }
   };
 
+  const activeAndroidFile =
+    ANDROID_PROJECT_FILES.find((f) => f.path === selectedAndroidPath) || ANDROID_PROJECT_FILES[0];
+
   return (
     <div className="mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-[#E6F1FF]">
-            JARVIS_AI Python Project
+            {targetMode === "android"
+              ? "JARVIS_Android (Screen-Off Voice)"
+              : "JARVIS_AI Python Project"}
           </h1>
           <p className="mt-1 text-sm text-[#8AA4C8]">
-            Inspect default modules or upload/paste your own Python files to audit, merge, and export as a complete ZIP.
+            {targetMode === "android"
+              ? "Native Kotlin foreground microphone service so JARVIS keeps listening even when your phone screen locks."
+              : "Inspect default modules or upload/paste your own Python files to audit, merge, and export as a complete ZIP."}
           </p>
+          <div className="mt-3 inline-flex rounded-lg border border-[#192948] bg-[#070E1A] p-1">
+            <button
+              type="button"
+              onClick={() => setTargetMode("python")}
+              className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors ${
+                targetMode === "python"
+                  ? "bg-[#112647] text-cyan-200"
+                  : "text-[#8AA4C8] hover:text-[#E6F1FF]"
+              }`}
+            >
+              <Terminal className="h-3.5 w-3.5" />
+              Windows Python
+            </button>
+            <button
+              type="button"
+              onClick={() => setTargetMode("android")}
+              className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors ${
+                targetMode === "android"
+                  ? "bg-[#112647] text-cyan-200"
+                  : "text-[#8AA4C8] hover:text-[#E6F1FF]"
+              }`}
+            >
+              <Smartphone className="h-3.5 w-3.5" />
+              Android (Screen-Off)
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            accept=".py,.txt,.md,.env,.example,.ini,.json,.gitignore"
-            onChange={(e) => void handleFileUpload(e)}
-            className="hidden"
-          />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-[#192948] bg-[#111C33] px-3.5 py-2 text-xs font-medium text-[#E6F1FF] transition-colors hover:border-cyan-500/60"
-          >
-            <Upload className="h-3.5 w-3.5 text-cyan-400" />
-            Upload Files
-          </button>
+          {targetMode === "python" && (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept=".py,.txt,.md,.env,.example,.ini,.json,.gitignore"
+                onChange={(e) => void handleFileUpload(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-[#192948] bg-[#111C33] px-3.5 py-2 text-xs font-medium text-[#E6F1FF] transition-colors hover:border-cyan-500/60"
+              >
+                <Upload className="h-3.5 w-3.5 text-cyan-400" />
+                Upload Files
+              </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setPasteName(activeFile.name);
-              setPasteOpen(true);
-            }}
-            className="inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-[#192948] bg-[#111C33] px-3.5 py-2 text-xs font-medium text-[#E6F1FF] transition-colors hover:border-cyan-500/60"
-          >
-            <Plus className="h-3.5 w-3.5 text-cyan-400" />
-            Paste Code
-          </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPasteName(activeFile.name);
+                  setPasteOpen(true);
+                }}
+                className="inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-[#192948] bg-[#111C33] px-3.5 py-2 text-xs font-medium text-[#E6F1FF] transition-colors hover:border-cyan-500/60"
+              >
+                <Plus className="h-3.5 w-3.5 text-cyan-400" />
+                Paste Code
+              </button>
+            </>
+          )}
 
           <button
             type="button"
@@ -278,10 +329,113 @@ export function PythonFilesView({
             className="inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-[#04101A] transition-colors hover:bg-cyan-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 disabled:opacity-60"
           >
             <Download className="h-3.5 w-3.5" />
-            {downloadingZip ? "Packaging..." : "Download JARVIS_AI.zip"}
+            {downloadingZip
+              ? "Packaging..."
+              : targetMode === "android"
+                ? "Download JARVIS_Android.zip"
+                : "Download JARVIS_AI.zip"}
           </button>
         </div>
       </div>
+
+      {targetMode === "android" && (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <aside className="rounded-2xl border border-[#192948] bg-[#0A1222] p-4 lg:col-span-3">
+            <div className="mb-3 flex items-center gap-2 px-2 text-xs font-semibold text-[#9DB7DA]">
+              <FolderOpen className="h-4 w-4 text-cyan-400" />
+              JARVIS_Android/
+            </div>
+            <nav className="space-y-1" aria-label="Android project files">
+              {ANDROID_PROJECT_FILES.map((file) => {
+                const active = file.path === activeAndroidFile.path;
+                return (
+                  <button
+                    key={file.path}
+                    type="button"
+                    onClick={() => setSelectedAndroidPath(file.path)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+                      active
+                        ? "bg-[#112647] text-cyan-200"
+                        : "text-[#9DB7DA] hover:bg-[#111C33] hover:text-[#E6F1FF]"
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <FileCode2
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          active ? "text-cyan-400" : "text-[#6380A8]"
+                        }`}
+                      />
+                      <span className="truncate font-mono text-xs">{file.name}</span>
+                    </span>
+                    <span className="shrink-0 font-mono text-[10px] uppercase text-[#6380A8]">
+                      {file.language === "kotlin" ? "KT" : file.language}
+                    </span>
+                  </button>
+                );
+              })}
+            </nav>
+          </aside>
+
+          <section className="flex min-w-0 flex-col rounded-2xl border border-[#192948] bg-[#0A1222] lg:col-span-9">
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#192948] px-6 py-4">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[#8AA4C8]">
+                  <span className="font-mono text-sm font-medium text-[#E6F1FF]">
+                    {activeAndroidFile.path}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>{activeAndroidFile.role}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums">
+                    {activeAndroidFile.content.split("\n").length} lines
+                  </span>
+                </div>
+                <p className="mt-1 max-w-3xl text-xs leading-relaxed text-[#8AA4C8]">
+                  {activeAndroidFile.description}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void copyText("android-file", activeAndroidFile.content)}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#192948] bg-[#111C33] px-3 py-1.5 text-xs font-medium text-[#CBDBF0] transition-colors hover:border-cyan-500/60"
+                >
+                  {copiedKey === "android-file" ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  {copiedKey === "android-file" ? "Copied" : "Copy"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadAndroidSingleFile(activeAndroidFile)}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#192948] bg-[#111C33] px-3 py-1.5 text-xs font-medium text-[#CBDBF0] transition-colors hover:border-cyan-500/60"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Save File
+                </button>
+              </div>
+            </div>
+
+            <div className="max-h-[580px] overflow-auto bg-[#05080F] p-5">
+              <pre className="font-mono text-[12.5px] leading-6">
+                {activeAndroidFile.content.split("\n").map((line, index) => (
+                  <div key={index} className="flex">
+                    <span className="mr-5 w-8 shrink-0 select-none text-right tabular-nums text-[#3E5679]">
+                      {index + 1}
+                    </span>
+                    <code className="whitespace-pre text-[#DCEBFF]">{line || " "}</code>
+                  </div>
+                ))}
+              </pre>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {targetMode === "python" && (
+        <>
 
       {statusNotice && (
         <div className="mb-5 flex items-center justify-between gap-3 rounded-xl border border-cyan-500/35 bg-[#081A2C] px-4 py-2.5 text-xs text-cyan-200">
@@ -631,6 +785,8 @@ export function PythonFilesView({
             </div>
           </form>
         </div>
+      )}
+        </>
       )}
     </div>
   );
