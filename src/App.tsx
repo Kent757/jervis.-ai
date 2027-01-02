@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Download } from "lucide-react";
 import { JarvisArcIcon } from "./components/JarvisIcons";
 import { LiveConsoleView } from "./components/LiveConsoleView";
+import { OfflineIndicator, PWAInstallButton } from "./components/PWAInstallButton";
 import { PythonFilesView } from "./components/PythonFilesView";
 import { SetupGuideView } from "./components/SetupGuideView";
 import { TestChecklistView } from "./components/TestChecklistView";
@@ -117,16 +118,19 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: 1 primary action */}
-          <button
-            type="button"
-            onClick={() => void handleDownloadZip()}
-            disabled={isDownloading}
-            className="inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-[#04101A] transition-colors hover:bg-cyan-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 disabled:opacity-60"
-          >
-            <Download className="h-3.5 w-3.5" />
-            {isDownloading ? "Preparing..." : "Download ZIP"}
-          </button>
+          {/* Zone 3: Install App (when available) + primary action */}
+          <div className="flex shrink-0 items-center gap-2">
+            <PWAInstallButton />
+            <button
+              type="button"
+              onClick={() => void handleDownloadZip()}
+              disabled={isDownloading}
+              className="inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-[#04101A] transition-colors hover:bg-cyan-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 disabled:opacity-60"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {isDownloading ? "Preparing..." : "Download ZIP"}
+            </button>
+          </div>
         </div>
 
         {/* Compact mobile tab navigation */}
@@ -190,6 +194,7 @@ export default function App() {
           </div>
         </div>
       </footer>
+      <OfflineIndicator />
     </div>
   );
 }

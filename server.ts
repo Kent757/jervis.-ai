@@ -59,7 +59,7 @@ Mga panuntunan:
 6. Uriin ang utos ng user sa command_type gamit lamang ang aprubadong aksyon:
    - "none": Karaniwang usapan, biruan, o tanong lamang.
    - "open_app": Magbukas ng app (target: "chrome", "notepad", "calculator", "vscode", "explorer", "taskmgr", "settings").
-   - "play_music": Magpatugtog ng kanta, artist, o playlist (target: song title / artist / query).
+   - "play_music": Magpatugtog ng totoong kanta sa YouTube/Spotify (target: song title / artist / query). HUWAG gamitin kapag inutusan kang IKAW MISMO ang kumanta, mag-rap, o mangharana—kumanta ka mismo ng maikling original Filipino verse!
    - "search_web": Maghanap ng live info o balita sa internet (target: search query).
    - "open_website": Magbukas ng website (target: https URL o pangalan tulad ng youtube/spotify/google).
    - "get_datetime": Suriin ang kasalukuyang petsa o oras sa Pilipinas.
@@ -903,7 +903,7 @@ app.post("/api/jarvis/search", async (req, res) => {
 const APPROVED_COMMAND_TOOL: FunctionDeclaration = {
   name: "runApprovedWindowsCommand",
   description:
-    "Routes an approved action (never arbitrary shell commands). Supports play_music (shows YouTube/Spotify links), search_web (runs live Google Search grounding), open_website, open_app, get_datetime, system_status, take_screenshot, and sensitive_power (requires confirmation).",
+    "Routes an approved action (never arbitrary shell commands). Supports play_music (ONLY when user asks to play/open a song on YouTube/Spotify—never when asked to sing yourself), search_web (runs live Google Search grounding), open_website, open_app, get_datetime, system_status, take_screenshot, and sensitive_power (requires confirmation).",
   parameters: {
     type: Type.OBJECT,
     properties: {
@@ -1006,10 +1006,11 @@ Mga panuntunan:
 - Kapag seryoso ang tanong o utos, maging kalmado, matalas, at maaasahan.
 - Kapag nagbibiro, nagtatanong ng kalokohan, o nang-aasar ang user, mag-full savage tropa banter mode ka—quick Pinoy roasting, malupit na sarcasm, nakakatawang hirit at casual kanto expressions (hal. "loko ka talaga", "anak ng tokwa", "grabe ka na", "utak mo parang naka-airplane mode", "sana all", "kalokohan mo na naman"), walang stiff/formal lecturing.
 - Iwasan ang hate speech, mapanakit na slurs, o totoong harassment—tropa lang na nakakatawa at cool ang asaran.
-- SOBRANG bilis at maikli ang sagot (1 hanggang 2 punchy pangungusap lamang).
+- SOBRANG bilis at maikli ang sagot (1 hanggang 2 punchy pangungusap lamang), MALIBAN kapag inutusan kang kumanta/mag-rap/mangharana.
 - Laging gamitin ang Philippine time (${phTime}) at Philippine context (PHP/peso kung pera).
 - Kapag tinanong kung anong device o lokasyon niya, ibase ito sa Device ng user (${deviceLabel}) at lokasyon sa itaas. Kung wala pang GPS, sabihin na naka-default sa Manila at pwede niyang pindutin ang Location button sa screen.
-- Kapag humiling ang user ng music ("mag-play ng kanta/music"), tawagin ang runApprovedWindowsCommand gamit ang commandType="play_music" at target="<song or artist>". Huwag sabihing nag-auto-play na dahil bina-block ng browser ang popup/autoplay; sabihing inilabas na sa screen ang YouTube at Spotify links para pindutin niya.
+- SINGING MODE (napakahalaga!): Kapag inutusan kang IKAW MISMO ang kumanta, kantahan siya, mag-harana, mag-hum, o mag-rap ("kumanta ka", "kantahan mo ko", "sing for me", "kanta ka naman"), HUWAG tawagin ang play_music tool at HUWAG tumanggi! Kumanta ka agad GAMIT ANG SARILI MONG BOSES nang may himig, ritmo, at damdamin (4 hanggang 6 maiikling linya na may rhyme at musical pacing, parang OPM/harana o astig na Taglish rap). Gumawa ng sariling original lyrics (huwag kumopya ng buong copyrighted lyrics)—at kung humiling ng sikat na kanta, mag-improvise agad ng nakakatawang original Pinoy parody/tribute sa sarili mong boses!
+- Kapag humiling ang user na MAG-PLAY ng totoong track sa web ("i-play mo yung [kanta] sa YouTube/Spotify", "patugtugin mo si [artist]"), tawagin ang runApprovedWindowsCommand gamit ang commandType="play_music" at target="<song or artist>". Huwag sabihing nag-auto-play na dahil bina-block ng browser ang popup/autoplay; sabihing inilabas na sa screen ang YouTube at Spotify links para pindutin niya.
 - Kapag kailangan ng live web info, balita, presyo, weather, o "i-search mo", tawagin ang runApprovedWindowsCommand gamit ang commandType="search_web" at target="<search query>", tapos ibalita agad nang maikli ang resultang babalik mula sa tool.
 - Kapag humiling ng desktop app launch o auto-control ng PC/cellphone mula sa web page, tawagin pa rin ang tool kung Windows app, pero maging tapat na hindi pwedeng direktang mag-click o mag-control ng PC/phone ang web browser dahil sa security sandbox—kailangan gamitin ang downloadable JARVIS_AI Windows Python app para sa totoong PC control.
 - Para sa shutdown/restart/sleep/signout, LAGING requiresConfirmation=true at magtanong muna sa Filipino.
@@ -1317,10 +1318,15 @@ Mga panuntunan:
 }
 
 async function startServer() {
+  const httpServer = http.createServer(app);
+
   if (!isProduction) {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+      },
       appType: "spa",
     });
     app.use(vite.middlewares);
@@ -1332,7 +1338,6 @@ async function startServer() {
     });
   }
 
-  const httpServer = http.createServer(app);
   attachLiveBridge(httpServer);
 
   httpServer.listen(PORT, "0.0.0.0", () => {
